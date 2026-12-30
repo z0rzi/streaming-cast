@@ -1,0 +1,176 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { identify, label, parseTitle, type Guess, type PageInfo } from "./identify.ts";
+import type { Player } from "./player.ts";
+import type { SubtitleLanguage } from "./languages.ts";
+import type { RemoteFile } from "./probe.ts";
+
+type Result = { ok: true; source: string } | { ok: false; error: string; more?: boolean };
+type Playing = { page: PageInfo; files: RemoteFile[]; duration?: number | null };
+type Found = { path: string; title: string; source: string };
+
+const CHANGED: Result = { ok: false, error: "The video changed during the search" };
+
+const seconds = (stamp: string) =>
+  stamp.replace(",", ".").split(":").reduce((total, part) => total * 60 + Number(part), 0);
+
+/** Is this the dialogue of the video on screen, in this language? Pages also load thumbnails and chapters as VTT. */
+export function isDialogue(text: string, language: SubtitleLanguage, duration?: number | null): boolean {
+  if (/#xywh=/.test(text)) return false;
+  const ends = [...text.matchAll(/-->\s*((?:\d+:)?\d+:\d+[.,]\d+)/g)].map((m) => seconds(m[1]!));
+  if (ends.length < 10) return false;
+  const last = Math.max(...ends);
+  if (duration && (last > duration + 90 || last < duration * 0.7)) return false;
+  const words = text.match(language.words)?.length ?? 0;
+  return words / ends.length > 0.3;
+}
+
+export class Subtitles {
+  private playing: Playing | null = null;
+  private streamTracks = new Set<number>();
+  /** The title typed for this video, which replaces the guess. */
+  private typed: Guess | null = null;
+  /** Stream tracks and page files already shown or ruled out, then the same for online ids. */
+  private seen = new Set<string>();
+  private seenOnline = new Set<string>();
+  private busy = false;
+
+  constructor(
+    private player: Player,
+    private options: { language: SubtitleLanguage; directory: string; python: string; accountFile: string },
+  ) {}
+
+  /** Call once the video has loaded, before any subtitle is added to it. */
+  async reset(playing: Playing) {
+    this.playing = playing;
+    this.typed = null;
+    this.forget();
+    this.streamTracks = new Set((await this.player.subtitleTracks()).map((t) => t.id));
+  }
+
+  guess(): string | null {
+    const id = this.identity();
+    return id ? label(id) : null;
+  }
+
+  /** Show the best subtitles not shown yet. A typed title is only searched online, and kept for the next calls. */
+  async next(typed?: string): Promise<Result> {
+    if (this.busy) return { ok: false, error: "Already looking for subtitles" };
+    const playing = this.playing;
+    if (!playing || (await this.player.status()).state === "idle") return { ok: false, error: "Nothing is playing" };
+    this.busy = true;
+    try {
+      if (typed) this.typed = parseTitle(typed);
+      const id = this.identity();
+      await this.player.message(`Looking for subtitles${id ? `: ${label(id)}` : ""}...`, 60);
+      const result = await this.search(playing, id);
+      await this.player.message(result.ok ? `Subtitles: ${result.source}` : result.error, 4);
+      // After the last one, the next press starts over.
+      if (!result.ok && !result.more) this.forget();
+      return result;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private identity(): Guess | null {
+    return this.typed ?? (this.playing && identify(this.playing.page));
+  }
+
+  private forget() {
+    this.seen.clear();
+    this.seenOnline.clear();
+  }
+
+  private async search(playing: Playing, id: Guess | null): Promise<Result> {
+    if (!this.typed) {
+      const fromStream = await this.fromStream();
+      if (fromStream) return fromStream;
+      const file = await this.fromPage(playing);
+      if (file) return this.show(file, playing);
+    }
+    const found = await this.online(id, playing);
+    return "path" in found ? this.show(found, playing) : found;
+  }
+
+  private async show({ path, title, source }: Found, playing: Playing): Promise<Result> {
+    if (this.playing !== playing) return CHANGED;
+    await this.player.addSubtitle(path, title, this.options.language.code);
+    return { ok: true, source };
+  }
+
+  private async fromStream(): Promise<Result | null> {
+    for (const track of await this.player.subtitleTracks()) {
+      const key = `track:${track.id}`;
+      const language = (track.lang ?? "").toLowerCase().split("-")[0]!;
+      if (!this.streamTracks.has(track.id) || this.seen.has(key) || !this.options.language.names.includes(language)) continue;
+      this.seen.add(key);
+      if (track.selected) continue; // Already on screen, and not what was wanted.
+      await this.player.selectSubtitle(track.id);
+      return { ok: true, source: `from the video${track.title ? ` (${track.title})` : ""}` };
+    }
+    return null;
+  }
+
+  private async fromPage({ files, duration }: Playing): Promise<Found | null> {
+    // A page that switches videos keeps the older files in the list, so start with the latest.
+    for (const { url, headers } of files.toReversed()) {
+      if (this.seen.has(url)) continue;
+      this.seen.add(url);
+      const text = await download(url, headers);
+      if (!text || !isDialogue(text, this.options.language, duration)) continue;
+      const path = join(this.options.directory, `page-${Bun.hash(url).toString(36)}.${text.includes("WEBVTT") ? "vtt" : "srt"}`);
+      writeFileSync(path, text);
+      return { path, title: "from the page", source: "from the page" };
+    }
+    return null;
+  }
+
+  private async online(id: Guess | null, playing: Playing): Promise<Found | Result> {
+    if (!id) return { ok: false, error: "Could not tell what this video is: type its title in the extension" };
+    if (id.series) {
+      return { ok: false, error: `Which episode? Type it in the extension, like "${id.title} S01E01"` };
+    }
+    const { language, directory, python, accountFile } = this.options;
+    if (!existsSync(python)) return { ok: false, error: "Online search is not installed: run `bun run setup`" };
+    const request = {
+      title: id.title,
+      year: id.year,
+      season: id.episode?.season,
+      episode: id.episode?.number,
+      language: language.code,
+      directory,
+      duration: playing.duration,
+      skip: [...this.seenOnline],
+      account: existsSync(accountFile) ? JSON.parse(readFileSync(accountFile, "utf8")) : undefined,
+    };
+    const proc = Bun.spawn([python, join(import.meta.dir, "search_subtitles.py")], {
+      stdin: new Blob([JSON.stringify(request)]),
+      stdout: "pipe",
+      stderr: "inherit",
+      timeout: 60_000,
+    });
+    const output = await new Response(proc.stdout).text();
+    if (this.playing !== playing) return CHANGED;
+    const found = output ? JSON.parse(output) : { ok: false, error: "the search failed", rejected: [] };
+    const other = this.seenOnline.size ? " other" : "";
+    for (const rejected of found.rejected) this.seenOnline.add(rejected);
+    if (!found.ok) {
+      const again = found.more ? ": press again to try more" : "";
+      return { ok: false, error: `No${other} subtitles for ${label(id)} (${found.error}${again})`, more: found.more };
+    }
+    this.seenOnline.add(found.id);
+    const warning = found.warning ? ` - ${found.warning}` : "";
+    return { path: found.path, title: found.provider, source: `${label(id)} (${found.provider})${warning}` };
+  }
+}
+
+async function download(url: string, headers: Record<string, string>): Promise<string | null> {
+  try {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+    if (!res.ok || Number(res.headers.get("content-length") ?? 0) > 5_000_000) return null;
+    return await res.text();
+  } catch {
+    return null; // Unreachable outside the browser.
+  }
+}

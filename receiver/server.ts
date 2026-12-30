@@ -1,0 +1,174 @@
+import { randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import type { PageInfo } from "./identify.ts";
+import { Player, type PlayRequest } from "./player.ts";
+import { subtitleLanguage } from "./languages.ts";
+import { pickBest, probe, sameLength, type Probe, type RemoteFile } from "./probe.ts";
+import { Subtitles } from "./subtitles.ts";
+
+type CastRequest = {
+  pageUrl: string;
+  title?: string;
+  position?: number;
+  /** Length of the video on screen, in seconds. */
+  duration?: number | null;
+  source?: string;
+  /** The page's own player is using DRM keys. */
+  encrypted?: boolean;
+  candidates?: RemoteFile[];
+  /** Subtitle files the page loaded. */
+  subtitles?: RemoteFile[];
+  page?: PageInfo;
+};
+
+const env = process.env;
+const configDir = env.CAST_CONFIG_DIR ?? join(homedir(), ".config/streaming-cast");
+const captureDir = env.CAST_CAPTURE_DIR ?? join(import.meta.dir, "../captures");
+const token = loadToken();
+const language = subtitleLanguage(env.CAST_SUB_LANG ?? "en");
+const player = new Player(
+  join(env.XDG_RUNTIME_DIR ?? tmpdir(), `streaming-cast-${process.pid}.sock`),
+  language.ytdl,
+  env.CAST_MPV_ARGS?.split(" ").filter(Boolean),
+);
+const subtitleDir = mkdtempSync(join(tmpdir(), "streaming-cast-"));
+const subtitles = new Subtitles(player, {
+  language,
+  directory: subtitleDir,
+  python: env.CAST_PYTHON ?? join(import.meta.dir, "../.venv/bin/python"),
+  accountFile: join(configDir, "opensubtitles.json"),
+});
+player.onSubtitleKey = () => {
+  subtitles.next().then((r) => console.log("subtitles:", JSON.stringify(r)), console.error);
+};
+
+function loadToken(): string {
+  const file = join(configDir, "token");
+  if (!existsSync(file)) {
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(file, randomBytes(16).toString("hex") + "\n", { mode: 0o600 });
+  }
+  return readFileSync(file, "utf8").trim();
+}
+
+const isWeb = (url: unknown): url is string => typeof url === "string" && /^https?:\/\//i.test(url);
+const isYouTube = (url: string) => /(^|\.)(youtube\.com|youtu\.be)$/.test(new URL(url).hostname);
+
+async function cast(req: CastRequest) {
+  const play = async (request: PlayRequest) => {
+    const outcome = await player.play(request);
+    if (outcome.ok) {
+      await subtitles.reset({
+        page: { title: req.title, ...req.page, url: req.pageUrl },
+        files: (req.subtitles ?? []).filter((f) => isWeb(f.url)),
+        duration: req.duration,
+      });
+    }
+    return outcome;
+  };
+
+  if (!isWeb(req.pageUrl)) return { ok: false, error: "This tab is not a web page" };
+  const pageRequest = { url: req.pageUrl, title: req.title, start: req.position, resolvePage: true };
+  if (isYouTube(req.pageUrl)) return { via: "yt-dlp", ...(await play(pageRequest)) };
+
+  const candidates = (req.candidates ?? []).filter((c) => isWeb(c.url));
+  const probes = await Promise.all(candidates.map((c) => probe(c)));
+  const best = pickBest(probes, req);
+  if (best) {
+    const { headers } = candidates.find((c) => c.url === best.url)!;
+    const start = best.live ? undefined : req.position;
+    const played = await play({ url: best.url, headers, title: req.title, start, resolvePage: false });
+    return { via: best.kind, url: best.url, ...played, probes };
+  }
+  if (req.encrypted || probes.some((p) => p.drm)) {
+    return { ok: false, error: "This video is DRM-protected, so it cannot be cast", probes };
+  }
+  const played = await play(pageRequest);
+  if (!played.ok) return { ok: false, error: explain(probes, played.error), probes };
+  // yt-dlp picks a video by itself: make sure it is the one on screen.
+  const { duration } = await player.status();
+  if (req.duration && typeof duration === "number" && !sameLength(duration, req.duration)) {
+    await player.stop();
+    return { ok: false, error: "Only another video of this page could be read", probes };
+  }
+  return { via: "yt-dlp", ...played, probes };
+}
+
+function explain(probes: Probe[], fallbackError: string): string {
+  if (!probes.length) return `No stream seen in this tab, and yt-dlp could not read the page (${fallbackError})`;
+  const refused = probes.map((p) => p.error ?? p.status ?? "no answer").filter((s) => typeof s === "string" || s >= 400);
+  return refused.length
+    ? `Streams found, but refused outside the browser (${[...new Set(refused)].join(", ")})`
+    : "Streams found, but none is the video on screen";
+}
+
+function saveCapture(body: { session: string; entries: unknown[] }) {
+  const name = String(body.session).replace(/[^\w.-]/g, "_").slice(0, 100);
+  mkdirSync(captureDir, { recursive: true });
+  appendFileSync(join(captureDir, `${name}.jsonl`), body.entries.map((e) => JSON.stringify(e) + "\n").join(""), {
+    mode: 0o600,
+  });
+  return { ok: true };
+}
+
+const routes: Record<string, (body: any) => unknown> = {
+  "/cast": async (request) => {
+    const result = await cast(request);
+    console.log(JSON.stringify(result, null, 2));
+    return result;
+  },
+  "/capture": saveCapture,
+  "/status": async () => ({ ok: true, ...(await player.status()), guess: subtitles.guess() }),
+  "/pause": async () => (await player.togglePause(), { ok: true }),
+  "/seek": async (b) => (await player.seek(Number(b.seconds) || 0), { ok: true }),
+  "/subtitles": (b) => subtitles.next(typeof b.title === "string" ? b.title.trim() : undefined),
+  "/stop": async () => (await player.stop(), { ok: true }),
+};
+
+// The browser stops an extension that waits over 30 s for an answer, so a slow one is fetched in several calls.
+const ANSWER_WITHIN = 20_000;
+const slow = new Map<string, Promise<unknown>>();
+
+async function answer(work: Promise<unknown>, id: string = crypto.randomUUID()): Promise<unknown> {
+  const pending = Symbol();
+  const result = await Promise.race([work, Bun.sleep(ANSWER_WITHIN).then(() => pending)]);
+  if (result !== pending) {
+    slow.delete(id);
+    return result;
+  }
+  slow.set(id, work);
+  return { pending: id };
+}
+
+const server = Bun.serve({
+  hostname: env.CAST_HOST ?? "127.0.0.1",
+  port: Number(env.CAST_PORT ?? 8765),
+  idleTimeout: 120,
+  async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (req.headers.get("authorization") !== `Bearer ${token}`) {
+      return Response.json({ ok: false, error: "Wrong token" }, { status: 401 });
+    }
+    const body = await req.json().catch(() => ({}));
+    const waiting = path === "/result" ? slow.get(body.id) : undefined;
+    const handler = req.method === "POST" ? routes[path] : undefined;
+    if (!handler && !waiting) return Response.json({ ok: false, error: "Not found" }, { status: 404 });
+    try {
+      return Response.json(await (waiting ? answer(waiting, body.id) : answer(Promise.resolve(handler!(body)))));
+    } catch (e) {
+      slow.delete(body.id);
+      console.error(e);
+      return Response.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, { status: 500 });
+    }
+  },
+});
+
+process.on("exit", () => {
+  player.close();
+  rmSync(subtitleDir, { recursive: true, force: true });
+});
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => process.exit(0));
+
+console.log(`Receiver on ${server.url}\nToken file: ${join(configDir, "token")}`);

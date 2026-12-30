@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Streaming Cast</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { width: 320px; margin: 12px; font: 14px system-ui, sans-serif; }
+      button, input { font: inherit; padding: 6px 10px; }
+      #title { flex: 2; min-width: 0; }
+      #cast { width: 100%; font-weight: 600; }
+      .row { display: flex; gap: 6px; margin: 8px 0; }
+      .row button { flex: 1; }
+      label { display: block; margin: 8px 0; }
+      label input[type="text"], label input[type="password"] { width: 100%; box-sizing: border-box; }
+      #message { min-height: 1.3em; overflow-wrap: anywhere; }
+      ul { max-height: 120px; overflow: auto; padding-left: 18px; font-size: 12px; overflow-wrap: anywhere; }
+    </style>
+  </head>
+  <body>
+    <button id="cast">Cast this tab</button>
+    <div class="row">
+      <button id="back">-30s</button>
+      <button id="pause">Pause / play</button>
+      <button id="forward">+30s</button>
+      <button id="stop">Stop</button>
+    </div>
+    <div class="row">
+      <input type="text" id="title" aria-label="Title to find subtitles for" placeholder="Name (1968) or Name S01E02" />
+      <button id="subtitles">Subtitles</button>
+    </div>
+    <p id="message" role="status"></p>
+    <label><input type="checkbox" id="record" /> Record this tab's network calls (reloads it)</label>
+    <details>
+      <summary><span id="count">0</span> streams seen</summary>
+      <ul id="streams"></ul>
+    </details>
+    <details id="settings">
+      <summary>Settings</summary>
+      <label>Receiver <input type="text" id="receiver" placeholder="http://127.0.0.1:8765" /></label>
+      <label>Token <input type="password" id="token" /></label>
+    </details>
+    <script src="popup.js"></script>
+  </body>
+</html>

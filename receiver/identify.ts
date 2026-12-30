@@ -1,0 +1,178 @@
+/** What the page says about its video, as collected by the extension. */
+export type PageInfo = {
+  url?: string;
+  title?: string;
+  ogTitle?: string;
+  ogType?: string;
+  heading?: string;
+  jsonLd?: string[];
+  /** What the page tells the browser's media controls. */
+  media?: { title?: string; artist?: string; album?: string };
+  /** Distinct episode markers visible on the page, such as "S1 E2". */
+  markers?: string[];
+  /** Requests naming a season and an episode, oldest first. */
+  requests?: string[];
+};
+
+type Episode = { season: number; number: number };
+
+export type Identity = { title: string; year?: number; episode?: Episode };
+
+/** `series` without an episode: searching would find the wrong thing, such as a film of the same name. */
+export type Guess = Identity & { series?: boolean };
+
+// background.js has its own copy, to find these in the page's text.
+const EPISODE = [
+  /\bS(\d{1,2})\s*[:.,-]?\s*(?:E|EP)\s*(\d{1,3})\b/i,
+  /\b(?:season|saison|series)\s*(\d{1,2})\D{1,12}?(?:episode|épisode|ep\.?)\s*(\d{1,3})\b/i,
+  /\b(\d{1,2})x(\d{2,3})\b/,
+];
+const SHOWS = "tv|tv-?shows?|series?|shows?";
+const SERIES_PATH = new RegExp(`/(?:${SHOWS}|episodes?)(?:/|$)`, "i");
+const NUMBERED_PATH = new RegExp(`/(?:${SHOWS})/[^/]+(?:/[^/]+)*?/(\\d{1,2})/(\\d{1,3})/?$`, "i");
+const FILM_PATH = /\/(?:movies?|films?)(?:\/|$)/i;
+
+export function label({ title, year, episode }: Identity): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return title + (episode ? ` S${two(episode.season)}E${two(episode.number)}` : "") + (year ? ` (${year})` : "");
+}
+
+function findEpisode(text: string): { episode: Episode; before: string; after: string } | null {
+  for (const pattern of EPISODE) {
+    const m = text.match(pattern);
+    if (!m) continue;
+    const end = m.index! + m[0].length;
+    return { episode: { season: Number(m[1]), number: Number(m[2]) }, before: text.slice(0, m.index), after: text.slice(end) };
+  }
+  return null;
+}
+
+function episodeFromUrl(address: string): Episode | null {
+  let url: URL;
+  let path: string;
+  try {
+    url = new URL(address);
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return null;
+  }
+  const inWords = findEpisode(path.replace(/[-_/]+/g, " "));
+  if (inWords) return inWords.episode;
+  // /tv/<show>/1/2
+  const numbered = path.match(NUMBERED_PATH);
+  if (numbered) return { season: Number(numbered[1]), number: Number(numbered[2]) };
+  // ?season=1&episode=2, seasonNumber, episode_id... A long number is a database id, not a position.
+  const param = (name: string, digits: number) => {
+    for (const [key, value] of url.searchParams) {
+      if (new RegExp(`^${name}[-_]?(?:number|num|nr|no|id)?$`, "i").test(key) && new RegExp(`^\\d{1,${digits}}$`).test(value)) {
+        return Number(value);
+      }
+    }
+  };
+  const [season, number] = [param("season", 2), param("episode", 3)];
+  return season != null && number != null ? { season, number } : null;
+}
+
+/** Read a title: "Name (1968)", "Name S01E02", "Name - Season 1 Episode 2". A `tidy` drops what a page adds around it. */
+export function parseTitle(text: string, tidy: (part: string, exact: boolean) => string = trim): Identity | null {
+  const line = text.replace(/\s+/g, " ").trim();
+  const year = line.match(/[([]((?:19|20)\d{2})[)\]]/);
+  const found = findEpisode(line);
+  // The name normally comes before the year or the episode; otherwise it follows.
+  const marks = [year?.index, found?.before.length].filter((i) => i != null);
+  const withoutYear = (part: string) => (year ? part.replace(year[0], " ") : part);
+  const title = marks.length
+    ? tidy(line.slice(0, Math.min(...marks)), true) || tidy(withoutYear(found?.after ?? line), false)
+    : tidy(line, false);
+  if (!title) return null;
+  return { title, ...(year && { year: Number(year[1]) }), ...(found && { episode: found.episode }) };
+}
+
+const trim = (part: string) => part.replace(/^[\s:,.–—|-]+|[\s:,(–—|-]+$/g, "");
+
+/** Drop the site's name and phrases like "Watch ... online free". `exact`: a dash is part of the name. */
+const tidyFor = (site: string) => (text: string, exact: boolean) => {
+  const compact = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const parts = text
+    .split(/\s*\|\s*|\s+[·•]\s+/)
+    .flatMap((part) => {
+      const pieces = part.split(/\s+[-–—]\s+/).filter((piece) => compact(piece) !== site);
+      return exact ? [pieces.join(" - ")] : pieces;
+    })
+    .map((part) =>
+      trim(part)
+        .replace(/^(?:watch|stream|regarder)\s+/i, "")
+        .replace(/(?:\s+(?:watch online|online|for free|(?<=\b(?:online|streaming)\s+)free|en streaming|streaming|en ligne|gratuit(?:ement)?|full (?:movie|film|episode)|in hd|hd|1080p|720p|4k))+$/i, ""),
+    );
+  return trim(parts.find((part) => trim(part)) ?? "");
+};
+
+type Json = { [key: string]: unknown };
+const asText = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+const asNumber = (v: unknown) => {
+  const n = parseInt(String(v ?? ""), 10);
+  return Number.isFinite(n) ? n : undefined;
+};
+const decode = (s: string) => s.replace(/&amp;/g, "&").replace(/&#0?39;|&apos;/g, "'").replace(/&quot;/g, '"');
+
+function readJsonLd(blocks: string[]): { identity: Identity | null; series: boolean } {
+  const nodes: Json[] = [];
+  const collect = (v: unknown) => {
+    if (Array.isArray(v)) v.forEach(collect);
+    else if (v && typeof v === "object") {
+      nodes.push(v as Json);
+      collect((v as Json)["@graph"]);
+    }
+  };
+  for (const block of blocks) {
+    try {
+      collect(JSON.parse(block));
+    } catch {}
+  }
+  const ofType = (type: string) => nodes.filter((n) => [n["@type"]].flat().includes(type));
+
+  const episodes = ofType("TVEpisode");
+  const series = episodes.length > 0 || ofType("TVSeries").length > 0 || ofType("TVSeason").length > 0;
+  if (episodes.length === 1) {
+    const [episode] = episodes as [Json];
+    const season = episode.partOfSeason as Json | undefined;
+    const show = (episode.partOfSeries ?? season?.partOfSeries) as Json | undefined;
+    const title = decode(asText(show?.name));
+    const [inSeason, number] = [asNumber(season?.seasonNumber), asNumber(episode.episodeNumber)];
+    if (title && inSeason != null && number != null) {
+      return { identity: { title, episode: { season: inSeason, number } }, series };
+    }
+  }
+  const movie = ofType("Movie")[0];
+  const title = decode(asText(movie?.name));
+  if (!title || series) return { identity: null, series };
+  const year = asNumber(asText(movie?.datePublished).match(/(19|20)\d{2}/)?.[0]);
+  return { identity: { title, ...(year && { year }) }, series };
+}
+
+export function identify(page: PageInfo): Guess | null {
+  const structured = readJsonLd(page.jsonLd ?? []);
+  if (structured.identity) return structured.identity;
+
+  const address = page.url ?? "";
+  const { hostname = "", pathname = "" } = URL.canParse(address) ? new URL(address) : {};
+  const tidy = tidyFor(hostname.replace(/^www\./, "").split(".").at(-2) ?? "");
+
+  const { media } = page;
+  const texts = [page.title, page.ogTitle, page.heading, media?.title].filter((t): t is string => Boolean(t?.trim()));
+  const parsed = texts.map((t) => parseTitle(t, tidy)).filter((i) => i !== null);
+  const best = parsed.find((i) => i.episode) ?? parsed.find((i) => i.year) ?? parsed[0];
+  if (!best || best.episode) return best ?? null;
+
+  // The title does not say which episode. Surest clue first: a page may already be requesting the next one.
+  const markers = page.markers ?? [];
+  const episode =
+    findEpisode([media?.album, media?.artist, media?.title].filter(Boolean).join(" "))?.episode ??
+    episodeFromUrl(address) ??
+    (markers.length === 1 ? findEpisode(markers[0]!)?.episode : null) ??
+    (FILM_PATH.test(pathname) ? null : page.requests?.map(episodeFromUrl).findLast((e) => e !== null));
+  if (episode) return { ...best, episode };
+
+  const series = structured.series || SERIES_PATH.test(pathname) || /tv_show|episode/i.test(page.ogType ?? "");
+  return series ? { ...best, series } : best;
+}

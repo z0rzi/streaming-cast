@@ -1,0 +1,204 @@
+import { existsSync, rmSync } from "node:fs";
+import { connect, type Socket } from "node:net";
+
+type Outcome = { ok: true } | { ok: false; error: string };
+type Message = {
+  request_id?: number;
+  error?: string;
+  data?: unknown;
+  event?: string;
+  playlist_entry_id?: number;
+  reason?: string;
+  file_error?: string;
+  args?: string[];
+};
+
+export type SubtitleTrack = { id: number; type: string; lang?: string; title?: string; selected: boolean };
+
+// mpv's own j cycles through the loaded subtitles; this one fetches some.
+const SUBTITLE_KEY = "Alt+j";
+
+export type PlayRequest = {
+  url: string;
+  headers?: Record<string, string>;
+  start?: number;
+  title?: string;
+  /** Let yt-dlp turn a web page into a stream. */
+  resolvePage: boolean;
+};
+
+const MPV_ARGS = [
+  "--idle=yes",
+  "--force-window=no",
+  "--fullscreen",
+  "--hwdec=auto-safe",
+  // The Pi 4 decodes H.264 in hardware up to 1080p, but not VP9 or AV1.
+  "--ytdl-format=bestvideo[height<=1080][vcodec^=avc1]+bestaudio/best[height<=1080]/best",
+];
+
+/** One long-lived mpv, driven over its JSON IPC socket and restarted if it was closed. */
+export class Player {
+  private socket: Socket | null = null;
+  private starting: Promise<void> | null = null;
+  private nextId = 1;
+  private pending = new Map<number, (m: Message) => void>();
+  private outcomes = new Map<number, Outcome>();
+  private waiters = new Map<number, (o: Outcome) => void>();
+  private currentEntry = 0;
+  private proc: Bun.Subprocess | null = null;
+
+  /** Called when the subtitle key is pressed in the player's window. */
+  onSubtitleKey = () => {};
+
+  constructor(private socketPath: string, private ytdlSubtitles: string, private extraArgs: string[] = []) {}
+
+  async play(req: PlayRequest): Promise<Outcome> {
+    await this.ensureRunning();
+    const { "User-Agent": userAgent = "", Referer: referrer = "", ...others } = req.headers ?? {};
+    await this.set("user-agent", userAgent || "mpv");
+    await this.set("referrer", referrer);
+    await this.set("http-header-fields", Object.entries(others).map(([k, v]) => `${k}: ${v}`));
+    await this.set("ytdl", req.resolvePage);
+    // yt-dlp's subtitles are listed but stay hidden until asked for.
+    await this.set("ytdl-raw-options", { "write-subs": "", "write-auto-subs": "", "sub-langs": this.ytdlSubtitles });
+    await this.set("sid", req.resolvePage ? "no" : "auto");
+    await this.set("sub-delay", 0);
+    await this.set("force-media-title", req.title ?? "");
+    await this.set("start", req.start ? String(Math.floor(req.start)) : "none");
+    await this.set("pause", false);
+    const { playlist_entry_id: id } = (await this.command("loadfile", req.url, "replace")) as {
+      playlist_entry_id: number;
+    };
+    return this.waitFor(id);
+  }
+
+  async status() {
+    if (!this.socket) return { state: "idle" as const };
+    const [idle, paused, title, position, duration] = await Promise.all(
+      ["idle-active", "pause", "media-title", "time-pos", "duration"].map((n) =>
+        this.command("get_property", n).catch(() => null),
+      ),
+    );
+    if (idle) return { state: "idle" as const };
+    return { state: paused ? ("paused" as const) : ("playing" as const), title, position, duration };
+  }
+
+  async togglePause() {
+    if (this.socket) await this.command("cycle", "pause");
+  }
+  async seek(seconds: number) {
+    if (this.socket) await this.command("seek", seconds, "relative+exact");
+  }
+  async stop() {
+    if (this.socket) await this.command("stop");
+  }
+
+  async subtitleTracks(): Promise<SubtitleTrack[]> {
+    const tracks = (await this.command("get_property", "track-list")) as SubtitleTrack[];
+    return tracks.filter((t) => t.type === "sub");
+  }
+  async selectSubtitle(id: number) {
+    await this.set("sid", id);
+    await this.set("sub-visibility", true);
+  }
+  async addSubtitle(path: string, title: string, language: string) {
+    await this.command("sub-add", path, "select", title, language);
+    await this.set("sub-visibility", true);
+  }
+  async message(text: string, seconds: number) {
+    if (this.socket) await this.command("show-text", text, seconds * 1000);
+  }
+
+  close() {
+    this.proc?.kill();
+  }
+
+  private set(name: string, value: unknown) {
+    return this.command("set_property", name, value);
+  }
+
+  private command(...command: unknown[]): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      if (!this.socket) return reject(new Error("mpv is not running"));
+      const request_id = this.nextId++;
+      this.pending.set(request_id, (m) =>
+        m.error === "success" ? resolve(m.data) : reject(new Error(`mpv ${command.slice(0, 2).join(" ")}: ${m.error}`)),
+      );
+      this.socket.write(JSON.stringify({ command, request_id }) + "\n");
+    });
+  }
+
+  private waitFor(id: number): Promise<Outcome> {
+    const known = this.outcomes.get(id);
+    if (known) return Promise.resolve(known);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => this.settle(id, { ok: false, error: "timed out while loading" }), 45_000);
+      this.waiters.set(id, (o) => {
+        clearTimeout(timer);
+        resolve(o);
+      });
+    });
+  }
+
+  private settle(id: number, outcome: Outcome) {
+    if (this.outcomes.has(id)) return;
+    this.outcomes.set(id, outcome);
+    this.waiters.get(id)?.(outcome);
+    this.waiters.delete(id);
+  }
+
+  private onMessage(m: Message) {
+    if (m.event === "start-file") this.currentEntry = m.playlist_entry_id ?? 0;
+    else if (m.event === "file-loaded") this.settle(this.currentEntry, { ok: true });
+    else if (m.event === "client-message" && m.args?.[0] === "cast-subtitles") this.onSubtitleKey();
+    else if (m.event === "end-file") {
+      this.settle(m.playlist_entry_id ?? 0, { ok: false, error: m.file_error ?? m.reason ?? "stopped" });
+    } else if (!m.event && m.request_id) {
+      this.pending.get(m.request_id)?.(m);
+      this.pending.delete(m.request_id);
+    }
+  }
+
+  private ensureRunning(): Promise<void> {
+    if (this.socket) return Promise.resolve();
+    this.starting ??= this.launch().finally(() => (this.starting = null));
+    return this.starting;
+  }
+
+  private async launch() {
+    rmSync(this.socketPath, { force: true });
+    const proc = Bun.spawn(["mpv", ...MPV_ARGS, `--input-ipc-server=${this.socketPath}`, ...this.extraArgs], {
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    this.proc = proc;
+    for (let i = 0; i < 100 && !existsSync(this.socketPath); i++) {
+      if (proc.exitCode !== null) throw new Error(`mpv exited with code ${proc.exitCode}`);
+      await Bun.sleep(100);
+    }
+    const socket = connect(this.socketPath);
+    await new Promise<void>((resolve, reject) => socket.once("connect", resolve).once("error", reject));
+
+    let buffer = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk: string) => {
+      const lines = (buffer + chunk).split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) if (line) this.onMessage(JSON.parse(line));
+    });
+    socket.on("error", () => {});
+    socket.on("close", () => this.reset());
+    this.socket = socket;
+    await this.command("keybind", SUBTITLE_KEY, "script-message cast-subtitles");
+  }
+
+  /** mpv was closed: a new one numbers its entries from scratch. */
+  private reset() {
+    this.socket = null;
+    for (const reply of this.pending.values()) reply({ error: "mpv was closed" });
+    for (const done of this.waiters.values()) done({ ok: false, error: "mpv was closed" });
+    this.pending.clear();
+    this.waiters.clear();
+    this.outcomes.clear();
+  }
+}

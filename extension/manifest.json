@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Streaming Cast",
+  "version": "0.1.0",
+  "description": "Send the video in the current tab to the projector.",
+  "permissions": ["webRequest", "storage", "scripting", "tabs"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html" },
+  "commands": {
+    "cast": {
+      "suggested_key": { "default": "Alt+Shift+C" },
+      "description": "Cast the video in this tab"
+    },
+    "subtitles": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Add subtitles, or try the next ones"
+    }
+  }
+}
