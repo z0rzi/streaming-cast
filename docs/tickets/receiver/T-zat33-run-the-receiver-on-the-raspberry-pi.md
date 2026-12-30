@@ -1,7 +1,7 @@
 ---
 category: enhancement
 triage: needs-human
-priority:
+priority: later
 origin: owner
 filed: 2026-12-30
 blocked_by: []
