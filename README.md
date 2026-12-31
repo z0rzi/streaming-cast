@@ -28,6 +28,18 @@ Then, in the browser:
 2. Paste the token from `~/.config/streaming-cast/token` in the popup, under **Settings**.
 3. Set the shortcuts in `brave://extensions/shortcuts`.
 
+## Next episodes
+
+When the page's address holds a season and an episode (`/tv/456/1/2`, `?season=1&episode=2`...),
+casting it also adds the next four episodes to mpv's playlist: `>` goes to the next one, `<` to the
+previous one, and the next one starts by itself at the end. After the last episode of a season
+comes the first of the following one.
+
+To find them, the extension opens each page in a muted background tab, for up to 40 seconds, then
+closes it. The browser says that the extension is debugging it meanwhile: it loads no video in a
+hidden tab otherwise. An episode is left out when its page waits for a click, or shows only an ad.
+The stream links expire after a while, often some hours: cast again when one no longer plays.
+
 ## Subtitles
 
 `Alt+j` in the player shows English subtitles, and pressing it again tries the next ones: the

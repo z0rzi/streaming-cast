@@ -179,6 +179,24 @@ function describePage() {
   };
 }
 
+/** What the receiver needs to play the video of a tab. */
+async function describe(tab, state, video) {
+  const described = await chrome.scripting
+    .executeScript({ target: { tabId: tab.id }, func: describePage, world: "MAIN" })
+    .then(([r]) => r.result, () => undefined);
+  return {
+    pageUrl: tab.url,
+    title: tab.title,
+    position: video?.position,
+    duration: video?.duration,
+    source: video?.source,
+    encrypted: video?.encrypted,
+    candidates: state.candidates,
+    subtitles: state.subtitles,
+    page: { ...described, requests: state.episodeUrls.map((r) => r.url) },
+  };
+}
+
 async function cast(tab) {
   await ready;
   const state = tabState(tab.id);
@@ -188,27 +206,66 @@ async function cast(tab) {
   };
   badge("...", "#666666");
   const video = await mainVideo(tab.id);
-  const described = await chrome.scripting
-    .executeScript({ target: { tabId: tab.id }, func: describePage, world: "MAIN" })
-    .then(([r]) => r.result, () => undefined);
-  const page = { ...described, requests: state.episodeUrls.map((r) => r.url) };
-  const result = await call("/cast", {
-    pageUrl: tab.url,
-    title: tab.title,
-    position: video?.position,
-    duration: video?.duration,
-    source: video?.source,
-    encrypted: video?.encrypted,
-    candidates: state.candidates,
-    subtitles: state.subtitles,
-    page,
-  });
+  const request = await describe(tab, state, video);
+  const result = await call("/cast", request);
   if (result.ok) await mainVideo(tab.id, true);
-  if (state.recording) record(state.recording, { event: "cast", page: tab.url, video, about: page, result });
+  if (state.recording) record(state.recording, { event: "cast", page: tab.url, video, about: request.page, result });
   badge(result.ok ? "ON" : "!", result.ok ? "#2e7d32" : "#c62828");
   chrome.storage.session.set({ lastResult: result });
+  if (result.queue) queueEpisodes(tab, result.queue).catch(console.error);
   return result;
 }
+
+const LOOK_FOR = 40_000;
+let run = 0;
+
+/** Opens the next episodes one by one, out of sight, and sends their streams to the player's playlist. */
+async function queueEpisodes(tab, { id, minimum, next }) {
+  const current = ++run;
+  while (next.length && current === run) {
+    const [wanted, ...others] = next;
+    const found = await openEpisode(tab, wanted, minimum, () => current === run);
+    const result = found && (await call("/queue", { queue: id, wanted, ...found }));
+    // Not there: the next address is the first episode of the following season.
+    next = result?.ok ? result.next : others;
+  }
+}
+
+/** What the page at `url` plays, once its video is long enough not to be an ad. */
+async function openEpisode(from, url, minimum, wantedStill) {
+  // Muted before the page loads, so that it makes no sound.
+  const { id } = await chrome.tabs.create({ url: "about:blank", active: false, windowId: from.windowId });
+  await chrome.storage.session.set({ episodeTab: id });
+  try {
+    await chrome.tabs.update(id, { muted: true });
+    // The browser loads no video in a tab never shown, unless the tab is made to believe it is.
+    await chrome.debugger.attach({ tabId: id }, "1.3");
+    await chrome.debugger.sendCommand({ tabId: id }, "Emulation.setFocusEmulationEnabled", { enabled: true });
+    await chrome.tabs.update(id, { url });
+    const until = Date.now() + LOOK_FOR;
+    let video = null;
+    while (Date.now() < until && wantedStill()) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      video = await mainVideo(id);
+      if (tabState(id).candidates.length && video?.duration >= minimum) break;
+    }
+    const state = tabState(id);
+    if (!wantedStill() || !state.candidates.length) return null;
+    // A short video is an ad: it says nothing of the episode, whose stream may be there already.
+    const shown = video?.duration >= minimum ? video : null;
+    return describe(await chrome.tabs.get(id), state, shown);
+  } catch {
+    return null; // The tab was closed.
+  } finally {
+    await chrome.tabs.remove(id).catch(() => {});
+    await chrome.storage.session.remove("episodeTab");
+  }
+}
+
+// The browser stopped the worker before it could close its tab.
+chrome.storage.session.get("episodeTab").then(({ episodeTab }) => {
+  if (episodeTab) chrome.tabs.remove(episodeTab).catch(() => {});
+});
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command === "cast" && tab) cast(tab);

@@ -47,7 +47,9 @@ function findEpisode(text: string): { episode: Episode; before: string; after: s
   return null;
 }
 
-function episodeFromUrl(address: string): Episode | null {
+type Located = { episode: Episode; /** The same address, for another episode. */ move: (to: Episode) => string };
+
+function locateEpisode(address: string): Located | null {
   let url: URL;
   let path: string;
   try {
@@ -56,21 +58,76 @@ function episodeFromUrl(address: string): Episode | null {
   } catch {
     return null;
   }
-  const inWords = findEpisode(path.replace(/[-_/]+/g, " "));
-  if (inWords) return inWords.episode;
-  // /tv/<show>/1/2
-  const numbered = path.match(NUMBERED_PATH);
-  if (numbered) return { season: Number(numbered[1]), number: Number(numbered[2]) };
-  // ?season=1&episode=2, seasonNumber, episode_id... A long number is a database id, not a position.
-  const param = (name: string, digits: number) => {
-    for (const [key, value] of url.searchParams) {
-      if (new RegExp(`^${name}[-_]?(?:number|num|nr|no|id)?$`, "i").test(key) && new RegExp(`^\\d{1,${digits}}$`).test(value)) {
-        return Number(value);
-      }
-    }
+  const edited = (change: (copy: URL) => void) => {
+    const copy = new URL(url);
+    change(copy);
+    return copy.href;
   };
+
+  // One space for each separator, so that positions are the same in both.
+  const words = path.replace(/[-_/]/g, " ");
+  // /tv/<show>/1/2 comes last.
+  for (const [pattern, text] of [...EPISODE.map((p) => [p, words] as const), [NUMBERED_PATH, path] as const]) {
+    const m = new RegExp(pattern.source, `${pattern.flags}d`).exec(text);
+    if (!m) continue;
+    const [season, number] = [m[1]!, m[2]!];
+    const [seasonAt, numberAt] = [m.indices![1]!, m.indices![2]!];
+    return {
+      episode: { season: Number(season), number: Number(number) },
+      move: (to) => {
+        const [newSeason, newNumber] = renumber(season, number, to);
+        const moved = path.slice(0, seasonAt[0]) + newSeason + path.slice(seasonAt[1], numberAt[0]) + newNumber + path.slice(numberAt[1]);
+        return edited((copy) => { copy.pathname = moved; });
+      },
+    };
+  }
+
+  // ?season=1&episode=2, seasonNumber, episode_id... A long number is a database id, not a position.
+  const param = (name: string, digits: number) =>
+    [...url.searchParams].find(
+      ([key, value]) =>
+        new RegExp(`^${name}[-_]?(?:number|num|nr|no|id)?$`, "i").test(key) && new RegExp(`^\\d{1,${digits}}$`).test(value),
+    );
   const [season, number] = [param("season", 2), param("episode", 3)];
-  return season != null && number != null ? { season, number } : null;
+  // Some sites give films a season and an episode too.
+  if (season && number && !FILM_PATH.test(path)) {
+    return {
+      episode: { season: Number(season[1]), number: Number(number[1]) },
+      move: (to) => {
+        const [newSeason, newNumber] = renumber(season[1], number[1], to);
+        return edited((copy) => {
+          copy.searchParams.set(season[0], newSeason);
+          copy.searchParams.set(number[0], newNumber);
+        });
+      },
+    };
+  }
+
+  // A site of a single page keeps its address after the "#".
+  const route = url.hash.match(/^#!?(?=\/)/)?.[0];
+  if (!route) return null;
+  const inner = locateEpisode(url.origin + url.hash.slice(route.length));
+  return inner && {
+    episode: inner.episode,
+    move: (to) => edited((copy) => { copy.hash = route + inner.move(to).slice(url.origin.length); }),
+  };
+}
+
+/** Writes an episode as the address does: "01" stays on two digits. */
+function renumber(season: string, number: string, to: Episode): [string, string] {
+  const padded = [season, number].some((n) => n.startsWith("0"));
+  const write = (n: number, old: string) => String(n).padStart(padded ? old.length : 1, "0");
+  return [write(to.season, season), write(to.number, number)];
+}
+
+export const episodeFromUrl = (address: string): Episode | null => locateEpisode(address)?.episode ?? null;
+
+/** Where the next episode may be: later in the season, or else at the start of the next one. */
+export function nextEpisodeUrls(address: string): string[] {
+  const found = locateEpisode(address);
+  if (!found) return [];
+  const { season, number } = found.episode;
+  return [found.move({ season, number: number + 1 }), found.move({ season: season + 1, number: 1 })];
 }
 
 /** Read a title: "Name (1968)", "Name S01E02", "Name - Season 1 Episode 2". A `tidy` drops what a page adds around it. */

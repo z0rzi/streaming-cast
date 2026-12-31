@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PageInfo } from "./identify.ts";
+import { episodeFromUrl, nextEpisodeUrls, type PageInfo } from "./identify.ts";
 import { Player, type PlayRequest } from "./player.ts";
 import { subtitleLanguage } from "./languages.ts";
 import { pickBest, probe, sameLength, type Probe, type RemoteFile } from "./probe.ts";
@@ -22,6 +22,11 @@ type CastRequest = {
   subtitles?: RemoteFile[];
   page?: PageInfo;
 };
+
+/** An episode the extension found by opening `wanted`, for the playlist `queue`. */
+type QueueRequest = CastRequest & { queue: string; wanted: string };
+
+const EPISODES_AHEAD = 4;
 
 const env = process.env;
 const configDir = env.CAST_CONFIG_DIR ?? join(homedir(), ".config/streaming-cast");
@@ -56,18 +61,15 @@ function loadToken(): string {
 const isWeb = (url: unknown): url is string => typeof url === "string" && /^https?:\/\//i.test(url);
 const isYouTube = (url: string) => /(^|\.)(youtube\.com|youtu\.be)$/.test(new URL(url).hostname);
 
+const useSubtitlesOf = (req: CastRequest) => () => {
+  const files = (req.subtitles ?? []).filter((f) => isWeb(f.url));
+  subtitles
+    .reset({ page: { title: req.title, ...req.page, url: req.pageUrl }, files, duration: req.duration })
+    .catch(console.error);
+};
+
 async function cast(req: CastRequest) {
-  const play = async (request: PlayRequest) => {
-    const outcome = await player.play(request);
-    if (outcome.ok) {
-      await subtitles.reset({
-        page: { title: req.title, ...req.page, url: req.pageUrl },
-        files: (req.subtitles ?? []).filter((f) => isWeb(f.url)),
-        duration: req.duration,
-      });
-    }
-    return outcome;
-  };
+  const play = (request: PlayRequest) => player.play({ ...request, onLoaded: useSubtitlesOf(req) });
 
   if (!isWeb(req.pageUrl)) return { ok: false, error: "This tab is not a web page" };
   const pageRequest = { url: req.pageUrl, title: req.title, start: req.position, resolvePage: true };
@@ -96,6 +98,43 @@ async function cast(req: CastRequest) {
   return { via: "yt-dlp", ...played, probes };
 }
 
+/** The episodes that follow the one cast. `minimum` is the length, in seconds, under which a video is an ad. */
+let queue: { id: string; minimum: number; streams: Set<string>; left: number } | null = null;
+
+/** Tells the extension where to look for the next episodes, when the page's address names one. */
+async function startQueue(req: CastRequest, stream?: string) {
+  const next = nextEpisodeUrls(req.pageUrl);
+  if (!next.length) return undefined;
+  const duration = req.duration || (await player.status()).duration;
+  const minimum = typeof duration === "number" && duration > 0 ? duration / 2 : 180;
+  queue = { id: crypto.randomUUID(), minimum, streams: new Set(stream ? [stream] : []), left: EPISODES_AHEAD };
+  return { id: queue.id, minimum, next };
+}
+
+async function addToQueue(req: QueueRequest) {
+  const refuse = (error: string) => ({ ok: false, error });
+  const current = queue;
+  if (!current || current.id !== req.queue) return refuse("Another video was cast since");
+  // A site can answer an episode that does not exist with another one.
+  const [wanted, shown] = [episodeFromUrl(req.wanted), episodeFromUrl(req.pageUrl)];
+  if (!wanted) return refuse("Not the address of an episode");
+  if (shown && (shown.season !== wanted.season || shown.number !== wanted.number)) return refuse("The site opened another episode");
+
+  const candidates = (req.candidates ?? []).filter((c) => isWeb(c.url));
+  const best = pickBest(await Promise.all(candidates.map((c) => probe(c))), req);
+  if (!best || best.live) return refuse("No stream to play");
+  const length = best.duration ?? req.duration;
+  if (!length || length < current.minimum) return refuse("Only a short video, probably an ad");
+  if (current.streams.has(best.url)) return refuse("Same stream as another episode");
+
+  if (queue !== current || (await player.status()).state === "idle") return refuse("The player was stopped");
+  current.streams.add(best.url);
+  current.left--;
+  const { headers } = candidates.find((c) => c.url === best.url)!;
+  await player.append({ url: best.url, headers, title: req.title, onLoaded: useSubtitlesOf(req) });
+  return { ok: true, url: best.url, next: current.left > 0 ? nextEpisodeUrls(req.wanted) : [] };
+}
+
 function explain(probes: Probe[], fallbackError: string): string {
   if (!probes.length) return `No stream seen in this tab, and yt-dlp could not read the page (${fallbackError})`;
   const refused = probes.map((p) => p.error ?? p.status ?? "no answer").filter((s) => typeof s === "string" || s >= 400);
@@ -115,8 +154,14 @@ function saveCapture(body: { session: string; entries: unknown[] }) {
 
 const routes: Record<string, (body: any) => unknown> = {
   "/cast": async (request) => {
+    queue = null;
     const result = await cast(request);
     console.log(JSON.stringify(result, null, 2));
+    return result.ok ? { ...result, queue: await startQueue(request, "url" in result ? result.url : undefined) } : result;
+  },
+  "/queue": async (request) => {
+    const result = await addToQueue(request);
+    console.log("next episode:", request.wanted, JSON.stringify(result));
     return result;
   },
   "/capture": saveCapture,
@@ -124,7 +169,7 @@ const routes: Record<string, (body: any) => unknown> = {
   "/pause": async () => (await player.togglePause(), { ok: true }),
   "/seek": async (b) => (await player.seek(Number(b.seconds) || 0), { ok: true }),
   "/subtitles": (b) => subtitles.next(typeof b.title === "string" ? b.title.trim() : undefined),
-  "/stop": async () => (await player.stop(), { ok: true }),
+  "/stop": async () => ((queue = null), await player.stop(), { ok: true }),
 };
 
 // The browser stops an extension that waits over 30 s for an answer, so a slow one is fetched in several calls.

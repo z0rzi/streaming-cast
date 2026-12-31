@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { identify, label, parseTitle } from "./identify.ts";
+import { identify, label, parseTitle, nextEpisodeUrls } from "./identify.ts";
 
 test.each([
   ["Night of the Living Dead (1968)", "Night of the Living Dead (1968)"],
@@ -65,3 +65,17 @@ test("a film does not take the episode of the series watched before it", () => {
   const requests = ["https://b.com/x?season=1&episode=2"];
   expect(label(identify({ url: "https://a.com/movie/5", title: "Metropolis", requests })!)).toBe("Metropolis");
 });
+
+test.each([
+  ["https://a.com/tv/456/38/13?play=true", "https://a.com/tv/456/38/14?play=true", "https://a.com/tv/456/39/1?play=true"],
+  ["https://a.com/x-season-1-episode-9", "https://a.com/x-season-1-episode-10", "https://a.com/x-season-2-episode-1"],
+  ["https://a.com/show/S01E10/", "https://a.com/show/S01E11/", "https://a.com/show/S02E01/"],
+  ["https://a.com/x/saison-1/épisode-2", "https://a.com/x/saison-1/%C3%A9pisode-3", "https://a.com/x/saison-2/%C3%A9pisode-1"],
+  ["https://a.com/w?id=7&season=1&episode=4", "https://a.com/w?id=7&season=1&episode=5", "https://a.com/w?id=7&season=2&episode=1"],
+  ["https://a.com/#/series/5?season=1&episode=2", "https://a.com/#/series/5?season=1&episode=3", "https://a.com/#/series/5?season=2&episode=1"],
+])("finds where the next episode of %s is", (url, next, nextSeason) => expect(nextEpisodeUrls(url)).toEqual([next, nextSeason]));
+
+test.each(["https://a.com/tv/456", "https://a.com/movie/5?season=1&episode=1", "https://a.com/#/movies/5?season=1&episode=1", "nonsense"])(
+  "%s has no next episode",
+  (url) => expect(nextEpisodeUrls(url)).toEqual([]),
+);

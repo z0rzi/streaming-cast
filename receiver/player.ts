@@ -39,6 +39,8 @@ export type PlayRequest = {
   title?: string;
   /** Let yt-dlp turn a web page into a stream. */
   resolvePage: boolean;
+  /** Called each time the player opens it, as the user can go back and forth in the playlist. */
+  onLoaded?: () => void;
 };
 
 const MPV_ARGS = [
@@ -59,6 +61,7 @@ export class Player {
   private outcomes = new Map<number, Outcome>();
   private waiters = new Map<number, (o: Outcome) => void>();
   private currentEntry = 0;
+  private onLoaded = new Map<number, () => void>();
   private proc: Bun.Subprocess | null = null;
 
   /** Called when the subtitle key is pressed in the player's window. */
@@ -83,7 +86,25 @@ export class Player {
     const { playlist_entry_id: id } = (await this.command("loadfile", req.url, "replace")) as {
       playlist_entry_id: number;
     };
+    this.onLoaded.clear();
+    if (req.onLoaded) this.onLoaded.set(id, req.onLoaded);
     return this.waitFor(id);
+  }
+
+  /** Adds a stream after the ones in the playlist. Its options are its own, not those of the video playing. */
+  async append(req: Omit<PlayRequest, "resolvePage" | "start">) {
+    const { "User-Agent": userAgent = "", Referer: referrer = "", ...others } = req.headers ?? {};
+    const { playlist_entry_id: id } = (await this.command("loadfile", req.url, "append", -1, {
+      "user-agent": userAgent || "mpv",
+      referrer,
+      "http-header-fields": Object.entries(others).map(([k, v]) => `${k}: ${v}`.replace(/[\\,]/g, "\\$&")).join(","),
+      ytdl: "no",
+      sid: "auto",
+      "sub-delay": "0",
+      "force-media-title": req.title ?? "",
+      start: "none",
+    })) as { playlist_entry_id: number };
+    if (req.onLoaded) this.onLoaded.set(id, req.onLoaded);
   }
 
   async status() {
@@ -170,7 +191,10 @@ export class Player {
 
   private onMessage(m: Message) {
     if (m.event === "start-file") this.currentEntry = m.playlist_entry_id ?? 0;
-    else if (m.event === "file-loaded") this.settle(this.currentEntry, { ok: true });
+    else if (m.event === "file-loaded") {
+      this.onLoaded.get(this.currentEntry)?.();
+      this.settle(this.currentEntry, { ok: true });
+    }
     else if (m.event === "client-message" && m.args?.[0] === "cast-subtitles") this.onSubtitleKey();
     else if (m.event === "client-message" && m.args?.[0] === "cast-quality") this.nextQuality().catch(console.error);
     else if (m.event === "end-file") {
@@ -223,5 +247,6 @@ export class Player {
     this.pending.clear();
     this.waiters.clear();
     this.outcomes.clear();
+    this.onLoaded.clear();
   }
 }
