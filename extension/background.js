@@ -5,7 +5,7 @@ const SUBTITLE_TYPE = /text\/vtt|subrip/i;
 const EPISODE_URL = /season.*episode|episode.*season/i;
 const FILE_TYPE = /^video\/(mp4|webm|x-matroska)/i;
 // Headers a site may check. Cookies stay in the browser: only their presence is recorded.
-const FORWARDED = ["referer", "origin", "user-agent"];
+const FORWARDED = ["referer", "origin", "user-agent", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"];
 const MAX_CANDIDATES = 30;
 
 // tabId -> { candidates: [{ url, headers }], subtitles: [{ url, headers }],
