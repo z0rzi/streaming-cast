@@ -21,6 +21,12 @@ computer off.
 It can start with the pages yt-dlp reads by itself. The others need T-afol39. The phone remote
 (T-tari82) is where the list and the "next" button would be used.
 
+2026-12-31: part of "next episode" is built. Casting an episode whose address holds its season and
+number adds the next four to mpv's playlist, found by the extension in the owner's browser
+(`queueEpisodes` in `extension/background.js`, `nextEpisodeUrls` in `receiver/identify.ts`). There,
+the next one starts by itself at the end. Not yet tried on a real site. What is left here is going
+on with the computer off, from the library.
+
 ## Open decisions
 
 - How items get in: every video cast, or only those the owner adds: *fine for grilling*
