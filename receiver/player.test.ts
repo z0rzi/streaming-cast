@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { nextVideoTrack, type VideoTrack } from "./player.ts";
+import { displayFor, nextVideoTrack, type VideoTrack } from "./player.ts";
 
 const v = (id: number, selected: boolean, height?: number): VideoTrack => ({ id, type: "video", selected, "demux-h": height });
 
@@ -13,4 +13,11 @@ test("the quality key goes round the video tracks, and never to none", () => {
 
 test("a stream with one quality has nothing to switch to", () => {
   expect(nextVideoTrack([v(1, true, 1080), { id: 1, type: "sub", selected: false }])).toBeNull();
+});
+
+test("finds the desktop's display when the shell does not name it", () => {
+  const files = (() => ["bus", "wayland-1.lock", "wayland-1"]) as never;
+  expect(displayFor({ XDG_RUNTIME_DIR: "/run" }, files)).toEqual({ WAYLAND_DISPLAY: "wayland-1" });
+  expect(displayFor({ XDG_RUNTIME_DIR: "/run", DISPLAY: ":0" }, files)).toEqual({});
+  expect(displayFor({ XDG_RUNTIME_DIR: "/run" }, (() => []) as never)).toEqual({});
 });

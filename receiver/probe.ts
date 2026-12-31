@@ -10,10 +10,12 @@ export type Probe = {
   live: boolean;
   /** Seconds; null when the manifest does not say. */
   duration: number | null;
+  /** Languages of the separate audio tracks, when the manifest names them. */
+  audio?: string[];
   error?: string;
 };
 
-type Parsed = Pick<Probe, "kind" | "drm" | "live" | "duration"> & { firstVariant?: string };
+type Parsed = Pick<Probe, "kind" | "drm" | "live" | "duration" | "audio"> & { firstVariant?: string };
 
 const DRM_KEY = /METHOD=SAMPLE-AES|KEYFORMAT="(?!identity")[^"]+"/;
 
@@ -31,7 +33,8 @@ function parseHls(body: string): Parsed {
   const variant = lines.findIndex((l) => l.startsWith("#EXT-X-STREAM-INF"));
   if (variant >= 0) {
     const firstVariant = lines.slice(variant + 1).find((l) => l && !l.startsWith("#"));
-    return { kind: "master", drm, live: false, duration: null, firstVariant };
+    const audio = lines.filter((l) => /^#EXT-X-MEDIA:.*TYPE=AUDIO/.test(l)).map((l) => l.match(/[:,]LANGUAGE="([^"]+)"/)?.[1]);
+    return { kind: "master", drm, live: false, duration: null, firstVariant, ...languages(audio) };
   }
 
   const duration = lines
@@ -53,7 +56,25 @@ function parseDash(body: string): Parsed {
     drm: /<(\w+:)?ContentProtection[\s>]/.test(body),
     live: /<MPD[^>]*\stype="dynamic"/.test(body),
     duration: iso ? d * 86400 + h * 3600 + m * 60 + s : null,
+    ...languages(
+      [...body.matchAll(/<AdaptationSet\b[^>]*>/g)]
+        .filter(([set]) => /(?:contentType|mimeType)="audio/.test(set))
+        .map(([set]) => set.match(/\slang="([^"]+)"/)?.[1]),
+    ),
   };
+}
+
+function languages(tags: (string | undefined)[]): { audio?: string[] } {
+  const known = tags.filter((t) => t !== undefined && !/^und\b/i.test(t)).map((t) => t!.toLowerCase().split("-")[0]!);
+  return known.length ? { audio: [...new Set(known)] } : {};
+}
+
+const FORMAT = { master: "hls", media: "hls", dash: "dash", file: "file", track: "track", unknown: "unknown" };
+
+/** A site often has several sources for a video, and one may be in another language or play badly. */
+export function sameSource(a: Probe, b: Probe): boolean {
+  if (FORMAT[a.kind] !== FORMAT[b.kind]) return false;
+  return !a.audio || !b.audio || a.audio.some((language) => b.audio!.includes(language));
 }
 
 /** Fetch a candidate the way the Pi would, without the browser's session. */

@@ -36,8 +36,11 @@ previous one, and the next one starts by itself at the end. After the last episo
 comes the first of the following one.
 
 To find them, the extension opens each page in a muted background tab, for up to 40 seconds, then
-closes it. The browser says that the extension is debugging it meanwhile: it loads no video in a
-hidden tab otherwise. An episode is left out when its page waits for a click, or shows only an ad.
+closes it, starting ten seconds after the cast. The browser says that the extension is debugging it meanwhile: it loads no video in a
+hidden tab otherwise. An episode is left out when its page waits for a click, or shows only an ad,
+or when it plays from another source than the video cast: another format, or no audio language in
+common. A site that lets you pick a server may go back to its first one on each page; if it can
+remember a favourite, set it there.
 The stream links expire after a while, often some hours: cast again when one no longer plays.
 
 ## Subtitles

@@ -1,4 +1,4 @@
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, rmSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 
 type Outcome = { ok: true } | { ok: false; error: string };
@@ -51,6 +51,20 @@ const MPV_ARGS = [
   // The Pi 4 decodes H.264 in hardware up to 1080p, but not VP9 or AV1.
   "--ytdl-format=bestvideo[height<=1080][vcodec^=avc1]+bestaudio/best[height<=1080]/best",
 ];
+
+/**
+ * Without a display, mpv plays the sound alone. A shell opened over SSH or in an old tmux session does
+ * not name the desktop's: find it. None at all is fine too, as mpv can draw without a desktop.
+ */
+export function displayFor(env: Record<string, string | undefined>, files = readdirSync): Record<string, string> {
+  if (env.WAYLAND_DISPLAY || env.DISPLAY || !env.XDG_RUNTIME_DIR) return {};
+  try {
+    const socket = files(env.XDG_RUNTIME_DIR).find((name) => /^wayland-\d+$/.test(name));
+    return socket ? { WAYLAND_DISPLAY: socket } : {};
+  } catch {
+    return {};
+  }
+}
 
 /** One long-lived mpv, driven over its JSON IPC socket and restarted if it was closed. */
 export class Player {
@@ -214,6 +228,7 @@ export class Player {
   private async launch() {
     rmSync(this.socketPath, { force: true });
     const proc = Bun.spawn(["mpv", ...MPV_ARGS, `--input-ipc-server=${this.socketPath}`, ...this.extraArgs], {
+      env: { ...process.env, ...displayFor(process.env) },
       stdout: "inherit",
       stderr: "inherit",
     });

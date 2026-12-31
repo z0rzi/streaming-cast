@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { episodeFromUrl, nextEpisodeUrls, type PageInfo } from "./identify.ts";
 import { Player, type PlayRequest } from "./player.ts";
 import { subtitleLanguage } from "./languages.ts";
-import { pickBest, probe, sameLength, type Probe, type RemoteFile } from "./probe.ts";
+import { pickBest, probe, sameLength, sameSource, type Probe, type RemoteFile } from "./probe.ts";
 import { Subtitles } from "./subtitles.ts";
 
 type CastRequest = {
@@ -99,33 +99,37 @@ async function cast(req: CastRequest) {
 }
 
 /** The episodes that follow the one cast. `minimum` is the length, in seconds, under which a video is an ad. */
-let queue: { id: string; minimum: number; streams: Set<string>; left: number } | null = null;
+let queue: { id: string; minimum: number; first?: Probe; streams: Set<string>; left: number } | null = null;
 
 /** Tells the extension where to look for the next episodes, when the page's address names one. */
-async function startQueue(req: CastRequest, stream?: string) {
+async function startQueue(req: CastRequest, first?: Probe) {
   const next = nextEpisodeUrls(req.pageUrl);
   if (!next.length) return undefined;
   const duration = req.duration || (await player.status()).duration;
   const minimum = typeof duration === "number" && duration > 0 ? duration / 2 : 180;
-  queue = { id: crypto.randomUUID(), minimum, streams: new Set(stream ? [stream] : []), left: EPISODES_AHEAD };
+  queue = { id: crypto.randomUUID(), minimum, first, streams: new Set(first ? [first.url] : []), left: EPISODES_AHEAD };
   return { id: queue.id, minimum, next };
 }
 
 async function addToQueue(req: QueueRequest) {
-  const refuse = (error: string) => ({ ok: false, error });
+  // Skipping an episode would be worse than stopping there.
+  const refuse = (error: string) => ({ ok: false, error, next: [] });
+  // The episode does not exist: the extension tries the start of the next season.
+  const missing = (error: string) => ({ ok: false, error });
   const current = queue;
   if (!current || current.id !== req.queue) return refuse("Another video was cast since");
   // A site can answer an episode that does not exist with another one.
   const [wanted, shown] = [episodeFromUrl(req.wanted), episodeFromUrl(req.pageUrl)];
   if (!wanted) return refuse("Not the address of an episode");
-  if (shown && (shown.season !== wanted.season || shown.number !== wanted.number)) return refuse("The site opened another episode");
+  if (shown && (shown.season !== wanted.season || shown.number !== wanted.number)) return missing("The site opened another episode");
 
   const candidates = (req.candidates ?? []).filter((c) => isWeb(c.url));
   const best = pickBest(await Promise.all(candidates.map((c) => probe(c))), req);
   if (!best || best.live) return refuse("No stream to play");
   const length = best.duration ?? req.duration;
   if (!length || length < current.minimum) return refuse("Only a short video, probably an ad");
-  if (current.streams.has(best.url)) return refuse("Same stream as another episode");
+  if (current.first && !sameSource(current.first, best)) return refuse("Another source than the one cast: format or audio language differs");
+  if (current.streams.has(best.url)) return missing("Same stream as another episode");
 
   if (queue !== current || (await player.status()).state === "idle") return refuse("The player was stopped");
   current.streams.add(best.url);
@@ -157,7 +161,9 @@ const routes: Record<string, (body: any) => unknown> = {
     queue = null;
     const result = await cast(request);
     console.log(JSON.stringify(result, null, 2));
-    return result.ok ? { ...result, queue: await startQueue(request, "url" in result ? result.url : undefined) } : result;
+    if (!result.ok) return result;
+    const first = "url" in result ? result.probes.find((p) => p.url === result.url) : undefined;
+    return { ...result, queue: await startQueue(request, first) };
   },
   "/queue": async (request) => {
     const result = await addToQueue(request);

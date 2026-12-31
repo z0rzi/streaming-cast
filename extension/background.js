@@ -198,6 +198,7 @@ async function describe(tab, state, video) {
 }
 
 async function cast(tab) {
+  const current = ++run; // Ends the search for the episodes of the previous video.
   await ready;
   const state = tabState(tab.id);
   const badge = (text, color) => {
@@ -212,22 +213,24 @@ async function cast(tab) {
   if (state.recording) record(state.recording, { event: "cast", page: tab.url, video, about: request.page, result });
   badge(result.ok ? "ON" : "!", result.ok ? "#2e7d32" : "#c62828");
   chrome.storage.session.set({ lastResult: result });
-  if (result.queue) queueEpisodes(tab, result.queue).catch(console.error);
+  if (result.queue) queueEpisodes(tab, result.queue, current).catch(console.error);
   return result;
 }
 
+// The video cast loads first.
+const START_AFTER = 10_000;
 const LOOK_FOR = 40_000;
 let run = 0;
 
 /** Opens the next episodes one by one, out of sight, and sends their streams to the player's playlist. */
-async function queueEpisodes(tab, { id, minimum, next }) {
-  const current = ++run;
+async function queueEpisodes(tab, { id, minimum, next }, current) {
+  await new Promise((resolve) => setTimeout(resolve, START_AFTER));
   while (next.length && current === run) {
     const [wanted, ...others] = next;
     const found = await openEpisode(tab, wanted, minimum, () => current === run);
     const result = found && (await call("/queue", { queue: id, wanted, ...found }));
     // Not there: the next address is the first episode of the following season.
-    next = result?.ok ? result.next : others;
+    next = result?.next ?? others;
   }
 }
 

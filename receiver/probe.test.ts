@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseManifest, pickBest, type Probe } from "./probe.ts";
+import { parseManifest, pickBest, sameSource, type Probe } from "./probe.ts";
 
 const p = (o: Partial<Probe>): Probe => ({
   url: "u", status: 200, kind: "media", drm: false, live: false, duration: 100, ...o,
@@ -77,4 +77,21 @@ test("a player fed by a script does not show a plain file: the trailer is not pl
   const film = p({ url: "film.m3u8", status: 403, kind: "unknown", duration: null });
   const trailer = p({ url: "trailer.mp4", kind: "file", duration: null });
   expect(pickBest([film, trailer], { source: "blob:https://site/0893a58b", duration: 6335 })).toBeNull();
+});
+
+test("reads the audio languages of a manifest", () => {
+  const media = (lang: string) => `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="x",LANGUAGE="${lang}",URI="${lang}.m3u8"\n`;
+  const hls = `#EXTM3U\n${media("fr-FR")}${media("ja")}#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n`;
+  expect(parseManifest(hls)?.audio).toEqual(["fr", "ja"]);
+  const set = (lang: string, type: string) => `<AdaptationSet lang="${lang}" contentType="${type}">`;
+  expect(parseManifest(`<MPD>${set("ru", "audio")}${set("und", "audio")}${set("en", "text")}</MPD>`)?.audio).toEqual(["ru"]);
+  expect(parseManifest("#EXTM3U\n#EXTINF:5,\na.ts\n")?.audio).toBeUndefined();
+});
+
+test("tells another source by its format and its audio languages", () => {
+  const cast = p({ kind: "master", audio: ["fr", "ja"] });
+  expect(sameSource(cast, p({ kind: "master", audio: ["ja"] }))).toBe(true);
+  expect(sameSource(cast, p({ kind: "media" }))).toBe(true);
+  expect(sameSource(cast, p({ kind: "master", audio: ["ru"] }))).toBe(false);
+  expect(sameSource(cast, p({ kind: "dash" }))).toBe(false);
 });
