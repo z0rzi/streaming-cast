@@ -38,6 +38,11 @@ a receiver on the same computer. Not tried on a Raspberry Pi, nor from an empty 
 
 T-afol39 waits for T-apaz90: with nobody there to wait for the end of an ad, the ad would be played.
 
+2026-12-31: T-cija25 keeps the page playing in the receiver's browser, video full-window, for
+sites whose stream cannot go to mpv. The two share the part that opens a browser, whichever is
+built first provides it, and neither waits for the other (owner's ruling). It is one answer to the
+decision below on what is shown when no stream is found.
+
 ## Open decisions
 
 - Whether the extension itself runs in that browser, told what to open by the receiver, or the receiver drives the browser directly: *fine for grilling*
