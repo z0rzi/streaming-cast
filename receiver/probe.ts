@@ -111,8 +111,14 @@ export const sameLength = (a: number, b: number) => Math.abs(a - b) <= Math.max(
  * switches without reloading, so once the player's duration is known, something must fit it.
  */
 export function pickBest(probes: Probe[], { source, duration, encrypted }: OnScreen = {}): Probe | null {
+  // A player fed by a script (a "blob:" source) is not showing a plain file: that file is a
+  // trailer or an ad playing elsewhere on the page.
+  const scripted = source?.startsWith("blob:");
   // The most recent first, then a master over one of its variants.
-  const playable = probes.filter(isPlayable).reverse().sort((a, b) => RANK[b.kind] - RANK[a.kind]);
+  const playable = probes
+    .filter((p) => isPlayable(p) && !(scripted && p.kind === "file"))
+    .reverse()
+    .sort((a, b) => RANK[b.kind] - RANK[a.kind]);
 
   const shown = playable.find((p) => p.url === source);
   if (shown) return shown;

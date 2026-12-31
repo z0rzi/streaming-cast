@@ -72,3 +72,9 @@ test("audio and subtitle playlists are not videos", () => {
   expect(parseManifest("#EXTM3U\n#EXTINF:6,\na.vtt\n#EXT-X-ENDLIST")?.kind).toBe("track");
   expect(pickBest([p({ url: "video" }), p({ url: "subs", kind: "track" })], { duration: 100 })?.url).toBe("video");
 });
+
+test("a player fed by a script does not show a plain file: the trailer is not played for the refused film", () => {
+  const film = p({ url: "film.m3u8", status: 403, kind: "unknown", duration: null });
+  const trailer = p({ url: "trailer.mp4", kind: "file", duration: null });
+  expect(pickBest([film, trailer], { source: "blob:https://site/0893a58b", duration: 6335 })).toBeNull();
+});
