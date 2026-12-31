@@ -17,6 +17,20 @@ export type SubtitleTrack = { id: number; type: string; lang?: string; title?: s
 
 // mpv's own j cycles through the loaded subtitles; this one fetches some.
 const SUBTITLE_KEY = "Alt+j";
+// mpv's own _ also cycles to "no video", which closes the window and leaves no way back.
+const QUALITY_KEY = "_";
+
+export type VideoTrack = { id: number; type: string; selected: boolean; "demux-h"?: number };
+
+/** The video track after the one playing, among those of the stream; null when there is no other. */
+export function nextVideoTrack(tracks: VideoTrack[]): { track: VideoTrack; label: string } | null {
+  const videos = tracks.filter((t) => t.type === "video");
+  if (videos.length < 2) return null;
+  const index = (videos.findIndex((t) => t.selected) + 1) % videos.length;
+  const track = videos[index]!;
+  const height = track["demux-h"] ? `${track["demux-h"]}p` : `track ${track.id}`;
+  return { track, label: `${height} (${index + 1} of ${videos.length})` };
+}
 
 export type PlayRequest = {
   url: string;
@@ -93,6 +107,13 @@ export class Player {
     if (this.socket) await this.command("stop");
   }
 
+  /** Goes to the stream's next quality, and never to "no video". */
+  async nextQuality() {
+    const next = nextVideoTrack((await this.command("get_property", "track-list")) as VideoTrack[]);
+    if (next) await this.set("vid", next.track.id);
+    await this.message(next ? `Quality: ${next.label}` : "This stream has a single quality", 3);
+  }
+
   async subtitleTracks(): Promise<SubtitleTrack[]> {
     const tracks = (await this.command("get_property", "track-list")) as SubtitleTrack[];
     return tracks.filter((t) => t.type === "sub");
@@ -151,6 +172,7 @@ export class Player {
     if (m.event === "start-file") this.currentEntry = m.playlist_entry_id ?? 0;
     else if (m.event === "file-loaded") this.settle(this.currentEntry, { ok: true });
     else if (m.event === "client-message" && m.args?.[0] === "cast-subtitles") this.onSubtitleKey();
+    else if (m.event === "client-message" && m.args?.[0] === "cast-quality") this.nextQuality().catch(console.error);
     else if (m.event === "end-file") {
       this.settle(m.playlist_entry_id ?? 0, { ok: false, error: m.file_error ?? m.reason ?? "stopped" });
     } else if (!m.event && m.request_id) {
@@ -190,6 +212,7 @@ export class Player {
     socket.on("close", () => this.reset());
     this.socket = socket;
     await this.command("keybind", SUBTITLE_KEY, "script-message cast-subtitles");
+    await this.command("keybind", QUALITY_KEY, "script-message cast-quality");
   }
 
   /** mpv was closed: a new one numbers its entries from scratch. */
