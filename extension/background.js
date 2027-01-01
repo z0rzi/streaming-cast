@@ -164,11 +164,16 @@ function describePage() {
   // Same patterns as EPISODE in receiver/identify.ts, but for "1x02", too common in free text.
   const marker = /\bS\d{1,2}\s*[:.,-]?\s*(?:E|EP)\s*\d{1,3}\b|\b(?:season|saison|series)\s*\d{1,2}\D{1,12}?(?:episode|épisode|ep\.?)\s*\d{1,3}\b/gi;
   const found = (document.body?.innerText ?? "").slice(0, 200_000).match(marker) ?? [];
+  const seasons = [...document.querySelectorAll("a[href]")].flatMap((a) => {
+    const season = a.textContent.trim().match(/^(?:season|saison)\s*(\d{1,2})$/i)?.[1];
+    return season ? [{ season: Number(season), url: a.href }] : [];
+  });
   const { title, artist, album } = navigator.mediaSession?.metadata ?? {};
   return {
     media: { title, artist, album },
     ogType: document.querySelector('meta[property="og:type"]')?.content,
     markers: [...new Set(found.map((m) => m.toUpperCase().replace(/\s+/g, " ")))].slice(0, 5),
+    seasons: seasons.slice(0, 50),
     title: document.title,
     ogTitle: document.querySelector('meta[property="og:title"]')?.content,
     heading: document.querySelector("h1")?.textContent.trim().slice(0, 200),

@@ -43,6 +43,7 @@ const players = new Players(env.XDG_RUNTIME_DIR ?? tmpdir(), {
   bufferBytes: Number(env.CAST_BUFFER_GB ?? 3) * 1024 ** 3,
   bufferDirectory: env.CAST_BUFFER_DIR,
   episodesAhead,
+  loadSpeed: Number(env.CAST_LOAD_SPEED ?? 2),
   comfortable: { from: Number(env.CAST_COMFORTABLE_FROM ?? 300), under: Number(env.CAST_COMFORTABLE_UNDER ?? 120) },
 });
 const scrambledPlaylists = new ScrambledPlaylists();
@@ -109,7 +110,7 @@ async function cast(req: CastRequest) {
   if (best) {
     const { headers } = candidates.find((c) => c.url === best.url)!;
     const start = best.live ? undefined : req.position;
-    const played = await play({ url: addressToPlay(best, headers), headers, title, start, resolvePage: false });
+    const played = await play({ url: addressToPlay(best, headers), headers, title, start, resolvePage: false, segmented: best.kind !== "file" });
     return { via: best.kind, url: best.url, ...played, probes };
   }
   if (req.encrypted || probes.some((p) => p.drm)) {
@@ -131,7 +132,7 @@ let queue: { id: string; minimum: number; first?: Probe; streams: Set<string>; l
 
 /** Tells the extension where to look for the next episodes, when the page's address names one. */
 async function startQueue(req: CastRequest, first?: Probe) {
-  const next = nextEpisodeUrls(req.pageUrl);
+  const next = nextEpisodeUrls(req.pageUrl, req.page?.seasons);
   if (!next.length) return undefined;
   const duration = req.duration || (await players.status()).duration;
   const minimum = typeof duration === "number" && duration > 0 ? duration / 2 : 180;
@@ -161,11 +162,12 @@ async function addToQueue(req: QueueRequest) {
   if (current.streams.has(streamKey(best.url))) return missing("Same stream as another episode");
 
   const { headers } = candidates.find((c) => c.url === best.url)!;
-  const episode = { url: addressToPlay(best, headers), headers, title: nameOf(req), resolvePage: false, onShown: useSubtitlesOf(req) };
+  const segmented = best.kind !== "file";
+  const episode = { url: addressToPlay(best, headers), headers, title: nameOf(req), resolvePage: false, segmented, onShown: useSubtitlesOf(req) };
   if (queue !== current || !players.add(episode)) return refuse("The player was stopped");
   current.streams.add(streamKey(best.url));
   current.left--;
-  return { ok: true, url: best.url, next: current.left > 0 ? nextEpisodeUrls(req.wanted) : [] };
+  return { ok: true, url: best.url, next: current.left > 0 ? nextEpisodeUrls(req.wanted, req.page?.seasons) : [] };
 }
 
 function explain(probes: Probe[], fallbackError: string): string {

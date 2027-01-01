@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { identify, label, parseTitle, nextEpisodeUrls } from "./identify.ts";
 
 test.each([
@@ -79,3 +79,30 @@ test.each(["https://a.com/tv/456", "https://a.com/movie/5?season=1&episode=1", "
   "%s has no next episode",
   (url) => expect(nextEpisodeUrls(url)).toEqual([]),
 );
+
+describe("a site where each season has its own address", () => {
+  const first = "https://a.com/watch/some-show-c6fbj";
+  const second = "https://a.com/watch/some-show-season-2-cp7ym";
+  const seasons = [
+    { season: 1, url: "https://a.com/anime/some-show-c6fbj" },
+    { season: 2, url: "https://a.com/anime/some-show-season-2-cp7ym" },
+  ];
+
+  test("the next season comes from the links of the page", () => {
+    expect(nextEpisodeUrls(`${first}/4?lang=sub`, seasons)).toEqual([`${first}/5?lang=sub`, `${second}/1?lang=sub`]);
+    expect(nextEpisodeUrls(`${second}/1?lang=sub`, seasons)).toEqual([`${second}/2?lang=sub`]);
+  });
+
+  test("without links of this show, only the same season is known", () => {
+    expect(nextEpisodeUrls(`${first}/4`)).toEqual([`${first}/5`]);
+    expect(nextEpisodeUrls("https://a.com/watch/other-show-x1y2z/4", seasons)).toEqual(["https://a.com/watch/other-show-x1y2z/5"]);
+  });
+
+  test("a category before a database id is not a show", () => expect(nextEpisodeUrls("https://a.com/watch/tv/456")).toEqual([]));
+
+  test("the episode is named with its season", () => {
+    const named = (url: string, title: string) => label(identify({ url, title, seasons })!);
+    expect(named(`${first}/4`, "Watch Some Show Episode 4 Online Free in HD | A")).toBe("Some Show S01E04");
+    expect(named(`${second}/1`, "Watch Some Show Season 2 Episode 1 Online Free in HD | A")).toBe("Some Show S02E01");
+  });
+});

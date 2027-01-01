@@ -60,6 +60,8 @@ export type PlayRequest = {
   title?: string;
   /** Let yt-dlp turn a web page into a stream. */
   resolvePage: boolean;
+  /** The address is the one of a list of segments: HLS or DASH. */
+  segmented?: boolean;
   /**
    * Called each time it gets the screen. After a swap, says whether to look for subtitles, those showing
    * before having been fetched; undefined at a cast.
@@ -89,6 +91,8 @@ export type PlayerOptions = {
   bufferBytes: number;
   /** Where it is held; mpv's own folder by default. */
   bufferDirectory?: string;
+  /** Seconds of video to fetch per second, besides those played, past the first `FULL_SPEED`. No limit by default. */
+  loadSpeed?: number;
   /** Start with no picture and no sound, paused. */
   hidden?: boolean;
 };
@@ -125,11 +129,28 @@ const END_WITHIN = 15;
 const HELD = 1;
 /** Seconds to fetch ahead at most for the start of a video opened while the loading is held or limited. */
 const OPENING = 20;
+/** Seconds fetched ahead at full speed, before the pace asked. */
+const FULL_SPEED = 60;
+/** Seconds between two steps of the pace. */
+const PACE_EVERY = 5;
+/** A site that asks to wait longer than this, in seconds, refuses the video. */
+const WAIT_AT_MOST = 20;
 /**
  * mpv rounds the position it tells to the microsecond. Rounded down at the first frame, it is before all
  * that was fetched, and a seek there would fetch the beginning again. This much further is the same frame.
  */
 const A_HAIR = 0.0001;
+
+/**
+ * For a video in segments. On "too many requests", waits as long as the site asks, up to 4294 s, the most
+ * FFmpeg takes. It would skip that segment otherwise, then the next ones, each with one more request.
+ */
+const WAIT_FOR_SEGMENTS = {
+  reconnect: "1",
+  reconnect_on_http_error: "429",
+  reconnect_delay_max: "4294",
+  reconnect_delay_total_max: "4294",
+};
 
 const MPV_ARGS = [
   "--idle=yes",
@@ -190,6 +211,9 @@ export class Player {
   private hidden: boolean;
   /** The seconds to fetch ahead, when not as much as the player may hold. */
   private loadLimit: number | null = null;
+  /** The seconds ahead that the pace allows for now. */
+  private paced: number;
+  private pacer: Timer | undefined;
   /** A video was opened with such a limit, and its start is not fetched yet. */
   private opening = false;
   /** What the player was started with, to put back after hiding or holding. */
@@ -231,6 +255,7 @@ export class Player {
 
   constructor(private socketPath: string, private options: PlayerOptions) {
     this.hidden = options.hidden ?? false;
+    this.paced = options.loadSpeed ? FULL_SPEED : Infinity;
   }
 
   /** Starts mpv, with no video yet. */
@@ -248,6 +273,10 @@ export class Player {
     await this.set("user-agent", userAgent || "mpv");
     await this.set("referrer", referrer);
     await this.set("http-header-fields", Object.entries(others).map(([k, v]) => `${k}: ${v}`));
+    // mpv's own reader, from 0.42 on, skips the segments refused for a while, but is better at whole files.
+    await this.set("curl-enabled", !req.segmented).catch(() => {});
+    const waiting = req.segmented ? WAIT_FOR_SEGMENTS : {};
+    await this.set("stream-lavf-o", { ...waiting, ...(this.initial["stream-lavf-o"] as object) });
     await this.set("ytdl", req.resolvePage);
     // yt-dlp's subtitles are listed but stay hidden until asked for.
     await this.set("ytdl-raw-options", { "write-subs": "", "write-auto-subs": "", "sub-langs": this.options.ytdlSubtitles });
@@ -259,7 +288,8 @@ export class Player {
     await this.set("start", req.start ? String(Math.floor(req.start)) : "none");
     await this.set("pause", this.hidden);
     this.opening = this.loadLimit !== null;
-    if (this.opening) await this.applyLoadLimit();
+    if (this.options.loadSpeed) this.paced = FULL_SPEED;
+    await this.set("cache-secs", this.secondsToLoad());
     const { playlist_entry_id: id } = (await this.command("loadfile", req.url, "replace")) as {
       playlist_entry_id: number;
     };
@@ -365,9 +395,10 @@ export class Player {
   async show(settings?: Settings) {
     this.hidden = false;
     // Before the seek that comes with the outputs, which starts the loading again.
-    if (this.loadLimit !== null || this.opening) await this.set("cache-secs", this.initial["cache-secs"]);
+    const limited = this.loadLimit !== null || this.opening;
     this.loadLimit = null;
     this.opening = false;
+    if (limited) await this.set("cache-secs", this.secondsToLoad());
     const here = await this.position();
     const position = this.leftAtEnd ? 0 : here === undefined ? undefined : here + A_HAIR;
     if (settings && this.requested !== null) {
@@ -442,12 +473,44 @@ export class Player {
     await this.applyLoadLimit();
   }
 
-  private async applyLoadLimit() {
+  /** How far ahead mpv may fetch now. */
+  private secondsToLoad() {
     // mpv can seek in what it holds only from its second keyframe on. Until then, a seek would fetch the
     // beginning again, so the start of the video is fetched whatever is asked, without stopping.
-    const limit = this.opening ? OPENING : (this.loadLimit ?? this.initial["cache-secs"]);
+    if (this.opening) return OPENING;
+    return Math.min(this.loadLimit ?? (this.initial["cache-secs"] as number), this.paced);
+  }
+
+  /** Lets mpv fetch one more step, if it has done the one before. */
+  private async pace(step: number) {
+    if (!this.socket || this.opening || this.loadLimit === HELD) return;
+    const [state, paused] = await Promise.all([
+      this.command("get_property", "demuxer-cache-state") as Promise<CacheState>,
+      this.command("get_property", "pause"),
+    ]);
+    const ahead = state["cache-duration"] ?? 0;
+    const before = this.secondsToLoad();
+    if (state["eof-cached"] || ahead < before - step) return;
+    this.paced = Math.max(FULL_SPEED, Math.min(this.paced, ahead) + step);
+    if (this.opening || this.secondsToLoad() <= before) return;
+    // A player that plays reads again by itself, and a seek would be heard.
+    if (paused && this.fullEntry !== this.currentEntry) await this.applyLoadLimit();
+    else await this.set("cache-secs", this.secondsToLoad());
+  }
+
+  /** After a jump past what was fetched, or on a slow line, the pace starts again from what there is. */
+  private slowDown(state: CacheState | undefined) {
+    const { loadSpeed } = this.options;
+    if (!loadSpeed || !state) return;
+    const paced = Math.max(FULL_SPEED, (state["cache-duration"] ?? 0) + loadSpeed * PACE_EVERY);
+    if (paced >= this.paced) return;
+    this.paced = paced;
+    this.set("cache-secs", this.secondsToLoad()).catch(() => {});
+  }
+
+  private async applyLoadLimit() {
     await Promise.all([
-      this.set("cache-secs", limit),
+      this.set("cache-secs", this.secondsToLoad()),
       // A paused mpv starts reading again on a seek only. It fails when no video is open yet, which reads anyway.
       // Both are sent at once, so that nothing asked of the player meanwhile comes between them.
       !this.opening && this.loadLimit !== HELD && this.command("seek", A_HAIR, "relative+exact").catch(() => {}),
@@ -606,11 +669,15 @@ export class Player {
       this.startedAt = null;
       this.playing = false;
     }
+    // mpv tells of its change too late when the line is fast.
+    if (m.event === "seek" && this.options.loadSpeed) {
+      this.command("get_property", "demuxer-cache-state").then((state) => this.slowDown(state as CacheState), () => {});
+    }
     if (m.event === "start-file") {
       this.currentEntry = m.playlist_entry_id ?? 0;
       this.httpError = null;
       this.brokeOff = false;
-    } else if (m.event === "log-message") this.httpError = m.text?.match(/HTTP error \d+/i)?.[0] ?? this.httpError;
+    } else if (m.event === "log-message") this.noteLog(m.text ?? "");
     else if (m.event === "playback-restart") {
       this.playing = true;
       this.noteStart().catch(() => {});
@@ -624,6 +691,7 @@ export class Player {
     else if (m.event === "property-change" && m.name === "demuxer-cache-state") {
       this.limitBuffer(m.data as CacheState | undefined);
       this.noteOpened(m.data as CacheState | undefined);
+      this.slowDown(m.data as CacheState | undefined);
     } else if (m.event === "property-change" && m.name === "paused-for-cache" && m.data) this.chooseWait().catch(() => {});
     else if (m.event === "property-change" && m.name === "eof-reached") this.noteStop(Boolean(m.data)).catch(() => {});
     else if (m.event === "end-file") {
@@ -633,6 +701,17 @@ export class Player {
       this.settle(id, { ok: false, error: m.file_error ?? m.reason ?? "stopped" });
       if (played && (m.reason === "eof" || m.reason === "error")) this.onEnded();
     } else if (!m.event && m.request_id) this.settleReply(m.request_id, m);
+  }
+
+  private noteLog(text: string) {
+    this.httpError = text.match(/HTTP error \d+/i)?.[0] ?? this.httpError;
+    const seconds = Number(text.match(/Will reconnect at .* in (\d+) second/)?.[1] ?? 0);
+    if (seconds <= WAIT_AT_MOST || !this.httpError?.endsWith("429")) return;
+    const error = `the site got too many requests, and refuses more for ${Math.ceil(seconds / 60)} min`;
+    this.httpError = error;
+    // An episode already open goes on with what was fetched, then waits.
+    if (!this.outcomes.has(this.currentEntry)) this.settle(this.currentEntry, { ok: false, error });
+    else if (!this.hidden) this.message(`Loading has stopped: ${error}`, 8).catch(() => {});
   }
 
   /** Where the video has stopped for lack of anything to play; null while it has not. */
@@ -720,11 +799,13 @@ export class Player {
     socket.on("close", () => this.reset());
     this.socket = socket;
     for (const name of ["vo", "ao"]) this.initial[name] = await this.command("get_property_string", name);
-    for (const name of ["cache-secs", "alang", "slang"]) this.initial[name] = await this.command("get_property", name);
+    for (const name of ["cache-secs", "alang", "slang", "stream-lavf-o"]) this.initial[name] = await this.command("get_property", name);
     await this.command("observe_property", 1, "demuxer-cache-state");
     await this.command("observe_property", 2, "paused-for-cache");
     await this.command("observe_property", 3, "eof-reached");
     await this.command("request_log_messages", "warn");
+    const { loadSpeed } = this.options;
+    if (loadSpeed) this.pacer = setInterval(() => this.pace(loadSpeed * PACE_EVERY).catch(() => {}), PACE_EVERY * 1000);
     // No video is open yet, so nothing has shown.
     if (this.hidden) await this.hide();
     if (this.loadLimit !== null) await this.set("cache-secs", this.loadLimit);
@@ -740,6 +821,7 @@ export class Player {
     this.quitting = true;
     this.playing = false;
     clearTimeout(this.nextWrite);
+    clearInterval(this.pacer);
     for (const reply of this.pending.values()) reply({ error: "mpv was closed" });
     for (const done of this.waiters.values()) done({ ok: false, error: "mpv was closed" });
     this.pending.clear();
