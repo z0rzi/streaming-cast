@@ -9,12 +9,12 @@ Send the video playing in your browser to another screen, with one keystroke.
 
 DRM-protected videos (Netflix, Disney+...) cannot be cast.
 
-The goal is to run the receiver on a Raspberry Pi 4 plugged into a projector. Until then, it runs
+The goal is to run the receiver on a Raspberry Pi 5 plugged into a projector. Until then, it runs
 on the same computer as the browser.
 
 ## Setup
 
-You need [Bun](https://bun.sh), mpv, yt-dlp, and Python 3 for the online subtitle search.
+You need [Bun](https://bun.sh), mpv 0.40 or newer, yt-dlp, and Python 3 for the online subtitle search.
 
 ```sh
 bun install
@@ -31,17 +31,34 @@ Then, in the browser:
 ## Next episodes
 
 When the page's address holds a season and an episode (`/tv/456/1/2`, `?season=1&episode=2`...),
-casting it also adds the next four episodes to mpv's playlist: `>` goes to the next one, `<` to the
-previous one, and the next one starts by itself at the end. After the last episode of a season
-comes the first of the following one.
+casting it also finds the next four episodes. After the last episode of a season comes the first of
+the following one.
+
+Each of them gets a hidden player: an mpv with no picture and no sound, which loads the episode ahead
+while you watch. Hidden players load one at a time, the nearest episode first: each to a quarter of
+its episode, then each to half. They only load while the episode on screen is comfortable, that is
+with five minutes fetched ahead, or all the rest, and they stop when it falls under two minutes.
+When an episode stalls, pause it for a while: it goes on loading, up to its end if the buffer can
+hold it.
+
+`>` in mpv, or **Next** in the popup, goes to the next episode, which also starts by itself at the
+end of the one on screen. This is a swap: the player on screen is hidden, and kept until the next
+swap, then the player of the next episode takes the screen. An episode not loaded ahead gets a new
+player, and just streams. `<`, or **Previous**, goes back to the episode you just left, where you left
+it; further back, episodes start from their beginning.
+
+The volume, mute, speed, audio language and subtitles carry to the next episode. The subtitle timing
+and the quality picked with `_` do not.
 
 To find them, the extension opens each page in a muted background tab, for up to 40 seconds, then
-closes it, starting ten seconds after the cast. The browser says that the extension is debugging it meanwhile: it loads no video in a
-hidden tab otherwise. An episode is left out when its page waits for a click, or shows only an ad,
-or when it plays from another source than the video cast: another format, or no audio language in
-common. A site that lets you pick a server may go back to its first one on each page; if it can
-remember a favourite, set it there.
-The stream links expire after a while, often some hours: cast again when one no longer plays.
+closes it, starting ten seconds after the cast. The browser says that the extension is debugging it
+meanwhile: it loads no video in a hidden tab otherwise. An episode is left out, and the list usually
+ends there, when its page waits for a click, or shows only an ad, or when it plays from another source
+than the video cast: another format, or no audio language in common. A site that lets you pick a
+server may go back to its first one on each page; if it can remember a favourite, set it there.
+
+The stream links expire after a while, often some hours, and loading ahead does not renew them. When
+mpv says that the video stopped before its end, or could not play the next episode, cast again.
 
 ## Subtitles
 
@@ -65,6 +82,10 @@ Environment variables of the receiver:
 | --- | --- | --- |
 | `CAST_HOST`, `CAST_PORT` | `127.0.0.1`, `8765` | Where it listens. The traffic is not encrypted. |
 | `CAST_SUB_LANG` | `en` | `en` or `fr` |
+| `CAST_LOAD_AHEAD` | `4` | How many of the next episodes are loaded ahead. `0` turns it off: they stream when reached. Above `4`, more episodes are looked for. |
+| `CAST_COMFORTABLE_FROM`, `CAST_COMFORTABLE_UNDER` | `300`, `120` | Seconds fetched ahead from which the episode on screen is comfortable, and under which it no longer is |
+| `CAST_BUFFER_GB` | `3` | What one player may hold, in GB. There is one player per episode loaded ahead, besides the one on screen and the one just left. |
+| `CAST_BUFFER_DIR` | mpv's own | The folder of the buffers, which disappear with their players |
 | `CAST_MPV_ARGS` | | Extra mpv options, separated by spaces |
 | `CAST_CONFIG_DIR` | `~/.config/streaming-cast` | The token and the account |
 | `CAST_CAPTURE_DIR` | `captures/` | See below |
@@ -78,7 +99,7 @@ access tokens: do not share it as it is.
 ## Development
 
 ```sh
-bun run test    # unit tests
+bun run test    # needs mpv and ffmpeg: some tests run real players, with no window
 bun run build   # type check
 ```
 

@@ -16,7 +16,8 @@ async function refresh() {
   const edited = $("title").value !== guess;
   guess = status.guess ?? "";
   if (!edited) $("title").value = guess;
-  say(status.ok ? (status.state === "idle" ? "Receiver ready" : `${status.state}: ${status.title}`) : status.error);
+  const place = status.place ? ` (${status.place} of ${status.episodes})` : "";
+  say(status.ok ? (status.state === "idle" ? "Receiver ready" : `${status.state}: ${status.title}${place}`) : status.error);
 }
 
 $("cast").onclick = async () => {
@@ -35,8 +36,9 @@ $("subtitles").onclick = async () => {
   say(result.ok ? `Subtitles: ${result.source}` : result.error);
 };
 
-const control = (id, path, body) => {
+const control = (id, path, body, doing) => {
   $(id).onclick = async () => {
+    if (doing) say(doing);
     const result = await send("control", { path, body });
     if (result.ok) refresh();
     else say(result.error);
@@ -44,6 +46,8 @@ const control = (id, path, body) => {
 };
 control("pause", "/pause");
 control("stop", "/stop");
+control("previous", "/previous", {}, "Going to the previous episode...");
+control("next", "/next", {}, "Going to the next episode...");
 control("back", "/seek", { seconds: -30 });
 control("forward", "/seek", { seconds: 30 });
 

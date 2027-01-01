@@ -222,7 +222,7 @@ const START_AFTER = 10_000;
 const LOOK_FOR = 40_000;
 let run = 0;
 
-/** Opens the next episodes one by one, out of sight, and sends their streams to the player's playlist. */
+/** Opens the next episodes one by one, out of sight, and sends their streams to the receiver's list. */
 async function queueEpisodes(tab, { id, minimum, next }, current) {
   await new Promise((resolve) => setTimeout(resolve, START_AFTER));
   while (next.length && current === run) {

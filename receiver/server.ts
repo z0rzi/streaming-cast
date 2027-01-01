@@ -2,8 +2,9 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { episodeFromUrl, nextEpisodeUrls, type PageInfo } from "./identify.ts";
-import { Player, type PlayRequest } from "./player.ts";
+import { episodeFromUrl, identify, label, nextEpisodeUrls, type PageInfo } from "./identify.ts";
+import type { PlayRequest } from "./player.ts";
+import { Players } from "./players.ts";
 import { subtitleLanguage } from "./languages.ts";
 import { pickBest, probe, sameLength, sameSource, type Probe, type RemoteFile } from "./probe.ts";
 import { Subtitles } from "./subtitles.ts";
@@ -23,30 +24,38 @@ type CastRequest = {
   page?: PageInfo;
 };
 
-/** An episode the extension found by opening `wanted`, for the playlist `queue`. */
+/** An episode the extension found by opening `wanted`, for the list `queue`. */
 type QueueRequest = CastRequest & { queue: string; wanted: string };
 
-const EPISODES_AHEAD = 4;
+/** How many episodes the extension looks for after a cast, or more when more are to be loaded ahead. */
+const EPISODES_SEARCHED = 4;
 
 const env = process.env;
 const configDir = env.CAST_CONFIG_DIR ?? join(homedir(), ".config/streaming-cast");
 const captureDir = env.CAST_CAPTURE_DIR ?? join(import.meta.dir, "../captures");
 const token = loadToken();
 const language = subtitleLanguage(env.CAST_SUB_LANG ?? "en");
-const player = new Player(
-  join(env.XDG_RUNTIME_DIR ?? tmpdir(), `streaming-cast-${process.pid}.sock`),
-  language.ytdl,
-  env.CAST_MPV_ARGS?.split(" ").filter(Boolean),
-);
+const episodesAhead = Number(env.CAST_LOAD_AHEAD ?? 4);
+const players = new Players(env.XDG_RUNTIME_DIR ?? tmpdir(), {
+  ytdlSubtitles: language.ytdl,
+  extraArgs: env.CAST_MPV_ARGS?.split(" ").filter(Boolean),
+  bufferBytes: Number(env.CAST_BUFFER_GB ?? 3) * 1024 ** 3,
+  bufferDirectory: env.CAST_BUFFER_DIR,
+  episodesAhead,
+  comfortable: { from: Number(env.CAST_COMFORTABLE_FROM ?? 300), under: Number(env.CAST_COMFORTABLE_UNDER ?? 120) },
+});
 const subtitleDir = mkdtempSync(join(tmpdir(), "streaming-cast-"));
-const subtitles = new Subtitles(player, {
+const subtitles = new Subtitles(players, {
   language,
   directory: subtitleDir,
   python: env.CAST_PYTHON ?? join(import.meta.dir, "../.venv/bin/python"),
   accountFile: join(configDir, "opensubtitles.json"),
 });
-player.onSubtitleKey = () => {
-  subtitles.next().then((r) => console.log("subtitles:", JSON.stringify(r)), console.error);
+const findSubtitles = async (another: boolean) => {
+  console.log("subtitles:", JSON.stringify(await subtitles.next(undefined, another)));
+};
+players.onSubtitleKey = () => {
+  findSubtitles(true).catch(console.error);
 };
 
 function loadToken(): string {
@@ -61,19 +70,30 @@ function loadToken(): string {
 const isWeb = (url: unknown): url is string => typeof url === "string" && /^https?:\/\//i.test(url);
 const isYouTube = (url: string) => /(^|\.)(youtube\.com|youtu\.be)$/.test(new URL(url).hostname);
 
-const useSubtitlesOf = (req: CastRequest) => () => {
+const pageOf = (req: CastRequest): PageInfo => ({ title: req.title, ...req.page, url: req.pageUrl });
+
+/** The name of a video for the owner. */
+function nameOf(req: CastRequest) {
+  const found = identify(pageOf(req));
+  return found ? label(found) : req.title;
+}
+
+const useSubtitlesOf = (req: CastRequest) => (look?: boolean) => {
   const files = (req.subtitles ?? []).filter((f) => isWeb(f.url));
   subtitles
-    .reset({ page: { title: req.title, ...req.page, url: req.pageUrl }, files, duration: req.duration })
+    .reset({ page: pageOf(req), files, duration: req.duration })
+    .then((current) => (current && look ? findSubtitles(false) : undefined))
     .catch(console.error);
 };
 
 async function cast(req: CastRequest) {
-  const play = (request: PlayRequest) => player.play({ ...request, onLoaded: useSubtitlesOf(req) });
+  const play = (request: PlayRequest) => players.play({ ...request, onShown: useSubtitlesOf(req) });
 
   if (!isWeb(req.pageUrl)) return { ok: false, error: "This tab is not a web page" };
-  const pageRequest = { url: req.pageUrl, title: req.title, start: req.position, resolvePage: true };
-  if (isYouTube(req.pageUrl)) return { via: "yt-dlp", ...(await play(pageRequest)) };
+  const title = nameOf(req);
+  const pageRequest = { url: req.pageUrl, title, start: req.position, resolvePage: true };
+  // Its titles are whole, and not made like those of films and episodes.
+  if (isYouTube(req.pageUrl)) return { via: "yt-dlp", ...(await play({ ...pageRequest, title: req.title })) };
 
   const candidates = (req.candidates ?? []).filter((c) => isWeb(c.url));
   const probes = await Promise.all(candidates.map((c) => probe(c)));
@@ -81,7 +101,7 @@ async function cast(req: CastRequest) {
   if (best) {
     const { headers } = candidates.find((c) => c.url === best.url)!;
     const start = best.live ? undefined : req.position;
-    const played = await play({ url: best.url, headers, title: req.title, start, resolvePage: false });
+    const played = await play({ url: best.url, headers, title, start, resolvePage: false });
     return { via: best.kind, url: best.url, ...played, probes };
   }
   if (req.encrypted || probes.some((p) => p.drm)) {
@@ -90,9 +110,9 @@ async function cast(req: CastRequest) {
   const played = await play(pageRequest);
   if (!played.ok) return { ok: false, error: explain(probes, played.error), probes };
   // yt-dlp picks a video by itself: make sure it is the one on screen.
-  const { duration } = await player.status();
+  const { duration } = await players.status();
   if (req.duration && typeof duration === "number" && !sameLength(duration, req.duration)) {
-    await player.stop();
+    await players.stop();
     return { ok: false, error: "Only another video of this page could be read", probes };
   }
   return { via: "yt-dlp", ...played, probes };
@@ -105,9 +125,10 @@ let queue: { id: string; minimum: number; first?: Probe; streams: Set<string>; l
 async function startQueue(req: CastRequest, first?: Probe) {
   const next = nextEpisodeUrls(req.pageUrl);
   if (!next.length) return undefined;
-  const duration = req.duration || (await player.status()).duration;
+  const duration = req.duration || (await players.status()).duration;
   const minimum = typeof duration === "number" && duration > 0 ? duration / 2 : 180;
-  queue = { id: crypto.randomUUID(), minimum, first, streams: new Set(first ? [first.url] : []), left: EPISODES_AHEAD };
+  const left = Math.max(EPISODES_SEARCHED, episodesAhead);
+  queue = { id: crypto.randomUUID(), minimum, first, streams: new Set(first ? [first.url] : []), left };
   return { id: queue.id, minimum, next };
 }
 
@@ -131,11 +152,11 @@ async function addToQueue(req: QueueRequest) {
   if (current.first && !sameSource(current.first, best)) return refuse("Another source than the one cast: format or audio language differs");
   if (current.streams.has(best.url)) return missing("Same stream as another episode");
 
-  if (queue !== current || (await player.status()).state === "idle") return refuse("The player was stopped");
+  const { headers } = candidates.find((c) => c.url === best.url)!;
+  const episode = { url: best.url, headers, title: nameOf(req), resolvePage: false, onShown: useSubtitlesOf(req) };
+  if (queue !== current || !players.add(episode)) return refuse("The player was stopped");
   current.streams.add(best.url);
   current.left--;
-  const { headers } = candidates.find((c) => c.url === best.url)!;
-  await player.append({ url: best.url, headers, title: req.title, onLoaded: useSubtitlesOf(req) });
   return { ok: true, url: best.url, next: current.left > 0 ? nextEpisodeUrls(req.wanted) : [] };
 }
 
@@ -171,11 +192,13 @@ const routes: Record<string, (body: any) => unknown> = {
     return result;
   },
   "/capture": saveCapture,
-  "/status": async () => ({ ok: true, ...(await player.status()), guess: subtitles.guess() }),
-  "/pause": async () => (await player.togglePause(), { ok: true }),
-  "/seek": async (b) => (await player.seek(Number(b.seconds) || 0), { ok: true }),
+  "/status": async () => ({ ok: true, ...(await players.status()), guess: subtitles.guess() }),
+  "/pause": async () => (await players.togglePause(), { ok: true }),
+  "/seek": async (b) => (await players.seek(Number(b.seconds) || 0), { ok: true }),
   "/subtitles": (b) => subtitles.next(typeof b.title === "string" ? b.title.trim() : undefined),
-  "/stop": async () => ((queue = null), await player.stop(), { ok: true }),
+  "/next": () => players.move("next"),
+  "/previous": () => players.move("previous"),
+  "/stop": async () => ((queue = null), await players.stop(), { ok: true }),
 };
 
 // The browser stops an extension that waits over 30 s for an answer, so a slow one is fetched in several calls.
@@ -217,7 +240,7 @@ const server = Bun.serve({
 });
 
 process.on("exit", () => {
-  player.close();
+  players.stop();
   rmSync(subtitleDir, { recursive: true, force: true });
 });
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => process.exit(0));
