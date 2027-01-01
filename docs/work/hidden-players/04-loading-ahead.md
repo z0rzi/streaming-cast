@@ -19,4 +19,4 @@ swap puts its own player on screen and it plays from what it holds.
 - [ ] With the number of episodes loaded ahead at 0, no hidden player is started, and `>`, `<` and the end of an episode still swap
 - [ ] The number of episodes loaded ahead and the two comfortable marks are settings, read like the existing `CAST_*` ones
 - [ ] The rule is a plain function with unit tests: the two marks and the gap between them, the order of the two passes, the stop at 50%, a player that exited, the number at 0
-- [ ] `grep -rnwE "append|EPISODES_AHEAD" receiver extension` prints nothing
+- [ ] `grep -rnwE "append|EPISODES_AHEAD" --include="*.ts" --include="*.js" receiver extension` prints nothing

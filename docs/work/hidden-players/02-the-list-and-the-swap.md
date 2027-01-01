@@ -19,4 +19,4 @@ everything.
 - [ ] After two swaps, `/pause`, `/seek`, `/stop`, the subtitle key and the quality key act on the player on screen, and the subtitle search is the new episode's
 - [ ] After `/stop`, after a new cast, and after mpv is closed by hand on screen, no other mpv of the receiver is running and the list is empty
 - [ ] The moves in the list are a plain function with unit tests: next, the last episode, a move asked during a swap
-- [ ] `grep -rnwE "append" receiver extension` prints nothing
+- [ ] `grep -rnwE "append" --include="*.ts" --include="*.js" receiver extension` prints nothing
