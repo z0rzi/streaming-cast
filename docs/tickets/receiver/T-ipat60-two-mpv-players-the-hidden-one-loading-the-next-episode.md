@@ -1,7 +1,7 @@
 ---
 category: enhancement
 triage: needs-grilling
-priority:
+priority: next
 origin: owner
 filed: 2027-01-01
 from: docs/brainstorms/2027-01-01-two-players-preload.md
