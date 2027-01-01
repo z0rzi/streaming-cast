@@ -1,3 +1,5 @@
+import { addressListedIn } from "./scrambled.ts";
+
 /** A file the page loaded, with the headers it was asked with. */
 export type RemoteFile = { url: string; headers: Record<string, string> };
 
@@ -71,6 +73,8 @@ function languages(tags: (string | undefined)[]): { audio?: string[] } {
 
 const FORMAT = { master: "hls", media: "hls", dash: "dash", file: "file", track: "track", unknown: "unknown" };
 
+export const isHls = ({ kind }: Probe) => FORMAT[kind] === "hls";
+
 /** A site often has several sources for a video, and one may be in another language or play badly. */
 export function sameSource(a: Probe, b: Probe): boolean {
   if (FORMAT[a.kind] !== FORMAT[b.kind]) return false;
@@ -97,7 +101,7 @@ export async function probe({ url, headers }: RemoteFile, followVariant = true):
     const { firstVariant, ...info } = parsed;
     Object.assign(result, info);
     if (firstVariant && followVariant) {
-      const child = await probe({ url: new URL(firstVariant, res.url).href, headers }, false);
+      const child = await probe({ url: addressListedIn({ asked: url, answered: res.url }, firstVariant), headers }, false);
       result.duration = child.duration;
       result.live = child.live;
       result.drm ||= child.drm;

@@ -6,7 +6,8 @@ import { episodeFromUrl, identify, label, nextEpisodeUrls, type PageInfo } from 
 import type { PlayRequest } from "./player.ts";
 import { Players } from "./players.ts";
 import { subtitleLanguage } from "./languages.ts";
-import { pickBest, probe, sameLength, sameSource, type Probe, type RemoteFile } from "./probe.ts";
+import { isHls, pickBest, probe, sameLength, sameSource, type Probe, type RemoteFile } from "./probe.ts";
+import { isScrambled, ScrambledPlaylists, streamKey } from "./scrambled.ts";
 import { Subtitles } from "./subtitles.ts";
 
 type CastRequest = {
@@ -44,6 +45,7 @@ const players = new Players(env.XDG_RUNTIME_DIR ?? tmpdir(), {
   episodesAhead,
   comfortable: { from: Number(env.CAST_COMFORTABLE_FROM ?? 300), under: Number(env.CAST_COMFORTABLE_UNDER ?? 120) },
 });
+const scrambledPlaylists = new ScrambledPlaylists();
 const subtitleDir = mkdtempSync(join(tmpdir(), "streaming-cast-"));
 const subtitles = new Subtitles(players, {
   language,
@@ -86,6 +88,12 @@ const useSubtitlesOf = (req: CastRequest) => (look?: boolean) => {
     .catch(console.error);
 };
 
+/** The address mpv has to open to play a stream. */
+function addressToPlay(stream: Probe, headers: Record<string, string>): string {
+  const { url } = stream;
+  return isHls(stream) && isScrambled(url) ? scrambledPlaylists.addressOf({ url, headers }) : url;
+}
+
 async function cast(req: CastRequest) {
   const play = (request: PlayRequest) => players.play({ ...request, onShown: useSubtitlesOf(req) });
 
@@ -101,7 +109,7 @@ async function cast(req: CastRequest) {
   if (best) {
     const { headers } = candidates.find((c) => c.url === best.url)!;
     const start = best.live ? undefined : req.position;
-    const played = await play({ url: best.url, headers, title, start, resolvePage: false });
+    const played = await play({ url: addressToPlay(best, headers), headers, title, start, resolvePage: false });
     return { via: best.kind, url: best.url, ...played, probes };
   }
   if (req.encrypted || probes.some((p) => p.drm)) {
@@ -128,7 +136,7 @@ async function startQueue(req: CastRequest, first?: Probe) {
   const duration = req.duration || (await players.status()).duration;
   const minimum = typeof duration === "number" && duration > 0 ? duration / 2 : 180;
   const left = Math.max(EPISODES_SEARCHED, episodesAhead);
-  queue = { id: crypto.randomUUID(), minimum, first, streams: new Set(first ? [first.url] : []), left };
+  queue = { id: crypto.randomUUID(), minimum, first, streams: new Set(first ? [streamKey(first.url)] : []), left };
   return { id: queue.id, minimum, next };
 }
 
@@ -150,12 +158,12 @@ async function addToQueue(req: QueueRequest) {
   const length = best.duration ?? req.duration;
   if (!length || length < current.minimum) return refuse("Only a short video, probably an ad");
   if (current.first && !sameSource(current.first, best)) return refuse("Another source than the one cast: format or audio language differs");
-  if (current.streams.has(best.url)) return missing("Same stream as another episode");
+  if (current.streams.has(streamKey(best.url))) return missing("Same stream as another episode");
 
   const { headers } = candidates.find((c) => c.url === best.url)!;
-  const episode = { url: best.url, headers, title: nameOf(req), resolvePage: false, onShown: useSubtitlesOf(req) };
+  const episode = { url: addressToPlay(best, headers), headers, title: nameOf(req), resolvePage: false, onShown: useSubtitlesOf(req) };
   if (queue !== current || !players.add(episode)) return refuse("The player was stopped");
-  current.streams.add(best.url);
+  current.streams.add(streamKey(best.url));
   current.left--;
   return { ok: true, url: best.url, next: current.left > 0 ? nextEpisodeUrls(req.wanted) : [] };
 }
@@ -241,6 +249,7 @@ const server = Bun.serve({
 
 process.on("exit", () => {
   players.stop();
+  scrambledPlaylists.close();
   rmSync(subtitleDir, { recursive: true, force: true });
 });
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => process.exit(0));

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { askMpv, dialogue, EpisodeServer, mpvRunning, until } from "./episodes.fixture.ts";
+import { isScrambled, scramble, unscramble } from "./scrambled.ts";
 
 setDefaultTimeout(60_000);
 
@@ -245,4 +246,38 @@ test("a video with no name of its own has the tab's title", async () => {
   await until("it to play", async () => (await post("/status")).state === "playing");
   expect((await post("/status")).title).toBe("Series");
   await post("/stop");
+});
+
+test("a host that wants scrambled addresses is never asked for a plain one", async () => {
+  site.add("film.m3u8", 12);
+  const plain: string[] = [];
+  let segments = 0;
+  const host = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      if (!isScrambled(req.url)) {
+        plain.push(req.url);
+        return new Response(null, { status: 410 });
+      }
+      const { pathname } = new URL(unscramble(req.url));
+      if (pathname === "/master.m3u8") return new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=300000\nfilm.m3u8\n");
+      if (pathname.endsWith(".ts")) segments++;
+      return new Response(Bun.file(join(site.directory, pathname)));
+    },
+  });
+  try {
+    const url = scramble(`${host.url}master.m3u8`);
+    const film = { pageUrl: "https://films.example/metropolis", title: "Metropolis", duration: 12, candidates: [{ url, headers: {} }] };
+    expect(await post("/cast", film)).toMatchObject({ ok: true, via: "master", url });
+    await until("the film to play", async () => {
+      const { state, position } = await post("/status");
+      return state === "playing" && position > 0.2;
+    });
+    expect(segments).toBeGreaterThan(0);
+    expect(plain).toEqual([]);
+  } finally {
+    await post("/stop");
+    host.stop(true);
+  }
 });

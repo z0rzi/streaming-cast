@@ -7,6 +7,9 @@ Send the video playing in your browser to another screen, with one keystroke.
 - **`receiver/`**: a small service (Bun) that plays them in mpv. YouTube pages go through yt-dlp;
   for other sites, it checks each stream and plays the one on screen.
 
+Some sites (kinogo.no is one) play an ad in place of the video when their files are not asked for the
+way their own player does. The receiver recognises their streams, and asks the same way.
+
 DRM-protected videos (Netflix, Disney+...) cannot be cast.
 
 The goal is to run the receiver on a Raspberry Pi 5 plugged into a projector. Until then, it runs
