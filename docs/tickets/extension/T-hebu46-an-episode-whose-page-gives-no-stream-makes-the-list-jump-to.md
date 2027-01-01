@@ -21,3 +21,8 @@ enters the list right after the gap, and `>` skips the rest of the season. In `a
 
 To reproduce: cast episode 2 of a season where the page of episode 3 needs a click to play and the
 page of the next season's first episode does not. The list then holds that one after episode 2.
+
+2027-01-01, found by the full review (ERR-7), read in the code: a request to `/queue` that fails (receiver
+stopped, wrong token, internal error) also counts as an episode that does not exist, in the same lines of
+`queueEpisodes`, so the next season's first episode is tried. Proposed: the receiver says explicitly that an
+episode is missing, and the extension moves on only then.
