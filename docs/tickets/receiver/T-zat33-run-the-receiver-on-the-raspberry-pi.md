@@ -54,6 +54,10 @@ a Pi 4's hardware decoder.
 Still needs the projector: sound over HDMI, matching the film's frame rate (the pretend screen runs
 at 60 Hz), and how long the projector stays black when one player hands the screen to another.
 
+2027-01-01, found by the full review (PERF-1): the buffers have no common limit. Six players can live at once,
+each allowed 3 GB by default, on 8 GB shared with the other containers. Estimated, not measured: about 6.8 GB with
+45-minute episodes at 5 Mbit/s.
+
 ## Open decisions
 
 Settled: what is under "Decided by the owner on 2027-01-01".
@@ -64,3 +68,4 @@ Settled: what is under "Decided by the owner on 2027-01-01".
 - The receiver must listen on the network (`CAST_HOST`), where its traffic, token included, is plain HTTP: anyone able to listen on the home network could control the player: *fine for grilling*
 - What changes in the code and the docs that assume a Pi 4, such as the formats asked of yt-dlp: *fine for grilling*
 - How the code gets onto the Pi and is updated there: *fine for grilling*
+- How much memory the receiver may take beside the other containers, and whether by smaller settings for the Pi or one budget shared by the players: *fine for grilling*
