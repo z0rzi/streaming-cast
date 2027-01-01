@@ -1,6 +1,6 @@
 ---
 category: enhancement
-triage: needs-grilling
+triage: rejected
 priority:
 origin: owner
 filed: 2026-12-30
@@ -49,3 +49,7 @@ decision below on what is shown when no stream is found.
 - How far to go to start a video that waits for a click: *fine for grilling*
 - What the owner sees and can do when no stream is found, such as keeping the browser on screen: *fine for grilling*
 - What the Pi runs so that a browser and mpv can both show, as T-zat33 only plans for mpv: *fine for grilling*
+
+## Rejected
+
+Rejected by the owner on 2027-01-01: it needs a browser on the Pi, which gets no desktop (T-zat33), and it was only an idea.

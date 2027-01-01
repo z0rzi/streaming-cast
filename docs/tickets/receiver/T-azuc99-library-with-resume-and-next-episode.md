@@ -27,6 +27,10 @@ number adds the next four to mpv's playlist, found by the extension in the owner
 the next one starts by itself at the end. Not yet tried on a real site. What is left here is going
 on with the computer off, from the library.
 
+2027-01-01: T-afol39 is rejected, as the Pi gets no browser (T-zat33). With the computer off, the
+next episode is then limited to the pages yt-dlp reads by itself. T-ipat60 replaces mpv's playlist
+by a list kept in the receiver, with the next episodes loaded ahead.
+
 ## Open decisions
 
 - How items get in: every video cast, or only those the owner adds: *fine for grilling*

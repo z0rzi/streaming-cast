@@ -1,6 +1,6 @@
 ---
 category: enhancement
-triage: needs-grilling
+triage: rejected
 priority: later
 origin: owner
 filed: 2026-12-31
@@ -71,3 +71,7 @@ clicks by hand, leftovers over the video and the loss of mpv's controls and subt
 - How ad popups are blocked, and whether a tab the owner opens on purpose is let through: *fine for grilling*
 - How the owner pauses, seeks and stops the video, and how the browser window is closed: *fine for grilling*
 - What the Pi runs so that a browser and mpv can both show, and what to do if a Pi 4 plays it too slowly: *fine for grilling*
+
+## Rejected
+
+Rejected by the owner on 2027-01-01: it needs a browser on the Pi, which gets no desktop (T-zat33), and it was only an idea.
