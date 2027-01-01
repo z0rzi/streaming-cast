@@ -53,6 +53,8 @@ export class EpisodeServer {
   readonly rates = new Map<string, number>();
   /** The paths answered by a 403. */
   readonly refused = new Set<string>();
+  /** How many more segments of playlists are sent before a 429, which asks to wait `seconds`, and is lifted then. */
+  tooMany: { after: number; seconds: number } | null = null;
   /** By path, the bytes after which the connection is cut and the rest is refused, as when a link expires. */
   readonly expiresAt = new Map<string, number>();
   /** `again`: from a byte it had already sent. */
@@ -92,6 +94,11 @@ export class EpisodeServer {
     const { reached } = this;
     this.requests.push({ path, from: at, again: at < (reached.get(path) ?? 0) });
     if (this.refused.has(path)) return new Response(null, { status: 403 });
+    const { tooMany } = this;
+    if (tooMany && path.endsWith(".ts") && tooMany.after-- <= 0) {
+      if (tooMany.after === -1) setTimeout(() => this.tooMany === tooMany && (this.tooMany = null), tooMany.seconds * 1000 - 200);
+      return new Response(null, { status: 429, headers: { "retry-after": String(tooMany.seconds) } });
+    }
     const body = new ReadableStream<Uint8Array>(
       {
         pull: async (controller) => {

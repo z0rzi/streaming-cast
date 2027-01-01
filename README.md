@@ -39,6 +39,9 @@ Each of them gets a hidden player: an mpv with no picture and no sound, which lo
 while you watch. Hidden players load one at a time, the nearest episode first: each to a quarter of
 its episode, then each to half. They only load while the episode on screen is comfortable, that is
 with five minutes fetched ahead, or all the rest, and they stop when it falls under two minutes.
+Every player, hidden or not, loads its first minute at full speed, then two seconds of video per second,
+as some sites block for an hour whoever asks too much at once. While a site blocks, what was fetched
+still plays, and the rest is waited for; an episode not open yet is refused, with how long is left.
 When an episode stalls, pause it for a while: it goes on loading, up to its end if the buffer can
 hold it.
 
@@ -85,6 +88,7 @@ Environment variables of the receiver:
 | `CAST_SUB_LANG` | `en` | `en` or `fr` |
 | `CAST_LOAD_AHEAD` | `4` | How many of the next episodes are loaded ahead. `0` turns it off: they stream when reached. Above `4`, more episodes are looked for. |
 | `CAST_COMFORTABLE_FROM`, `CAST_COMFORTABLE_UNDER` | `300`, `120` | Seconds fetched ahead from which the episode on screen is comfortable, and under which it no longer is |
+| `CAST_LOAD_SPEED` | `2` | Seconds of video each player fetches per second, besides those played. Lower it if a site answers "HTTP error 429"; `0` removes the limit. |
 | `CAST_BUFFER_GB` | `3` | What one player may hold, in GB. There is one player per episode loaded ahead, besides the one on screen and the one just left. |
 | `CAST_BUFFER_DIR` | mpv's own | The folder of the buffers, which disappear with their players |
 | `CAST_MPV_ARGS` | | Extra mpv options, separated by spaces |
