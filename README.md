@@ -32,7 +32,8 @@ Then, in the browser:
 
 When the page's address holds a season and an episode (`/tv/456/1/2`, `?season=1&episode=2`...),
 casting it also finds the next four episodes. After the last episode of a season comes the first of
-the following one.
+the following one. An address with the episode alone (`/watch/some-show-c6fbj/4`) works too, but the
+following season is then found only if the page links to its seasons as "Season 1", "Season 2"...
 
 Each of them gets a hidden player: an mpv with no picture and no sound, which loads the episode ahead
 while you watch. Hidden players load one at a time, the nearest episode first: each to a quarter of

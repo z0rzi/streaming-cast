@@ -12,7 +12,11 @@ export type PageInfo = {
   markers?: string[];
   /** Requests naming a season and an episode, oldest first. */
   requests?: string[];
+  /** Links of the page named after a season only, such as "Season 2". */
+  seasons?: SeasonLink[];
 };
+
+type SeasonLink = { season: number; url: string };
 
 type Episode = { season: number; number: number };
 
@@ -30,6 +34,8 @@ const EPISODE = [
 const SHOWS = "tv|tv-?shows?|series?|shows?";
 const SERIES_PATH = new RegExp(`/(?:${SHOWS}|episodes?)(?:/|$)`, "i");
 const NUMBERED_PATH = new RegExp(`/(?:${SHOWS})/[^/]+(?:/[^/]+)*?/(\\d{1,2})/(\\d{1,3})/?$`, "i");
+// /watch/<show>-<id>/4: each season has an address of its own. A single word may be a category, before a database id.
+const SEASONLESS_PATH = /\/watch\/([^/]+-[^/]+)\/(\d{1,3})\/?$/i;
 const FILM_PATH = /\/(?:movies?|films?)(?:\/|$)/i;
 
 export function label({ title, year, episode }: Identity): string {
@@ -47,9 +53,9 @@ function findEpisode(text: string): { episode: Episode; before: string; after: s
   return null;
 }
 
-type Located = { episode: Episode; /** The same address, for another episode. */ move: (to: Episode) => string };
+type Located = { episode: Episode; /** The same address, for another episode, unless it cannot be told. */ move: (to: Episode) => string | null };
 
-function locateEpisode(address: string): Located | null {
+function locateEpisode(address: string, seasons: SeasonLink[] = []): Located | null {
   let url: URL;
   let path: string;
   try {
@@ -103,13 +109,37 @@ function locateEpisode(address: string): Located | null {
     };
   }
 
+  const seasonless = FILM_PATH.test(path) ? null : path.match(SEASONLESS_PATH);
+  if (seasonless) {
+    const [tail, show, number] = seasonless as [string, string, string];
+    const showIn = (link: SeasonLink) =>
+      URL.canParse(link.url) ? decodeURIComponent(new URL(link.url).pathname).split("/").filter(Boolean).at(-1) : undefined;
+    const listed = seasons.find((link) => showIn(link) === show)?.season;
+    const season = listed ?? Number(show.match(/(?:^|-)(?:season|saison)-(\d{1,2})(?:-|$)/i)?.[1] ?? 1);
+    return {
+      episode: { season, number: Number(number) },
+      move: (to) => {
+        // The links are of this show only if this season is among them.
+        const other = listed == null ? undefined : seasons.find((link) => link.season === to.season);
+        const newShow = to.season === season ? show : other && showIn(other);
+        if (!newShow) return null;
+        const [, newNumber] = renumber("", number, to);
+        const moved = path.slice(0, -tail.length) + tail.replace(`${show}/${number}`, () => `${newShow}/${newNumber}`);
+        return edited((copy) => { copy.pathname = moved; });
+      },
+    };
+  }
+
   // A site of a single page keeps its address after the "#".
   const route = url.hash.match(/^#!?(?=\/)/)?.[0];
   if (!route) return null;
-  const inner = locateEpisode(url.origin + url.hash.slice(route.length));
+  const inner = locateEpisode(url.origin + url.hash.slice(route.length), seasons);
   return inner && {
     episode: inner.episode,
-    move: (to) => edited((copy) => { copy.hash = route + inner.move(to).slice(url.origin.length); }),
+    move: (to) => {
+      const moved = inner.move(to);
+      return moved && edited((copy) => { copy.hash = route + moved.slice(url.origin.length); });
+    },
   };
 }
 
@@ -120,14 +150,15 @@ function renumber(season: string, number: string, to: Episode): [string, string]
   return [write(to.season, season), write(to.number, number)];
 }
 
-export const episodeFromUrl = (address: string): Episode | null => locateEpisode(address)?.episode ?? null;
+export const episodeFromUrl = (address: string, seasons?: SeasonLink[]): Episode | null =>
+  locateEpisode(address, seasons)?.episode ?? null;
 
 /** Where the next episode may be: later in the season, or else at the start of the next one. */
-export function nextEpisodeUrls(address: string): string[] {
-  const found = locateEpisode(address);
+export function nextEpisodeUrls(address: string, seasons?: SeasonLink[]): string[] {
+  const found = locateEpisode(address, seasons);
   if (!found) return [];
   const { season, number } = found.episode;
-  return [found.move({ season, number: number + 1 }), found.move({ season: season + 1, number: 1 })];
+  return [found.move({ season, number: number + 1 }), found.move({ season: season + 1, number: 1 })].filter((url) => url !== null);
 }
 
 /** Read a title: "Name (1968)", "Name S01E02", "Name - Season 1 Episode 2". A `tidy` drops what a page adds around it. */
@@ -225,10 +256,15 @@ export function identify(page: PageInfo): Guess | null {
   const markers = page.markers ?? [];
   const episode =
     findEpisode([media?.album, media?.artist, media?.title].filter(Boolean).join(" "))?.episode ??
-    episodeFromUrl(address) ??
+    episodeFromUrl(address, page.seasons) ??
     (markers.length === 1 ? findEpisode(markers[0]!)?.episode : null) ??
-    (FILM_PATH.test(pathname) ? null : page.requests?.map(episodeFromUrl).findLast((e) => e !== null));
-  if (episode) return { ...best, episode };
+    (FILM_PATH.test(pathname) ? null : page.requests?.map((url) => episodeFromUrl(url)).findLast((e) => e !== null));
+  if (episode) {
+    // "Name Episode 4", without the season.
+    const ending = best.title.match(/^(.+?)[\s:,.–—|-]+(?:episode|épisode|ep\.?)\s*(\d{1,3})$/i);
+    const title = ending && Number(ending[2]) === episode.number ? ending[1]! : best.title;
+    return { ...best, title, episode };
+  }
 
   const series = structured.series || SERIES_PATH.test(pathname) || /tv_show|episode/i.test(page.ogType ?? "");
   return series ? { ...best, series } : best;

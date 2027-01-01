@@ -123,7 +123,7 @@ let queue: { id: string; minimum: number; first?: Probe; streams: Set<string>; l
 
 /** Tells the extension where to look for the next episodes, when the page's address names one. */
 async function startQueue(req: CastRequest, first?: Probe) {
-  const next = nextEpisodeUrls(req.pageUrl);
+  const next = nextEpisodeUrls(req.pageUrl, req.page?.seasons);
   if (!next.length) return undefined;
   const duration = req.duration || (await players.status()).duration;
   const minimum = typeof duration === "number" && duration > 0 ? duration / 2 : 180;
@@ -157,7 +157,7 @@ async function addToQueue(req: QueueRequest) {
   if (queue !== current || !players.add(episode)) return refuse("The player was stopped");
   current.streams.add(best.url);
   current.left--;
-  return { ok: true, url: best.url, next: current.left > 0 ? nextEpisodeUrls(req.wanted) : [] };
+  return { ok: true, url: best.url, next: current.left > 0 ? nextEpisodeUrls(req.wanted, req.page?.seasons) : [] };
 }
 
 function explain(probes: Probe[], fallbackError: string): string {
