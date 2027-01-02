@@ -30,14 +30,25 @@ const receiver = Bun.spawn(["bun", join(import.meta.dir, "server.ts")], {
     XDG_RUNTIME_DIR: sockets,
   },
   stdout: "pipe",
-  stderr: "inherit",
+  stderr: "pipe",
 });
 let address = "";
 let output = "";
-const reading = (async () => {
-  const decoder = new TextDecoder();
-  for await (const chunk of receiver.stdout) output += decoder.decode(chunk, { stream: true });
-})();
+/** The errors logged, still shown among the test's own. */
+let errors = "";
+const reading = Promise.all([
+  (async () => {
+    const decoder = new TextDecoder();
+    for await (const chunk of receiver.stdout) output += decoder.decode(chunk, { stream: true });
+  })(),
+  (async () => {
+    const decoder = new TextDecoder();
+    for await (const chunk of receiver.stderr) {
+      process.stderr.write(chunk);
+      errors += decoder.decode(chunk, { stream: true });
+    }
+  })(),
+]);
 beforeAll(async () => {
   await until("the receiver", () => (address = output.match(/Receiver on (\S+)\n/)?.[1] ?? ""));
 });
@@ -199,6 +210,64 @@ test("fetched subtitles are looked for again at each episode, and never offered 
   await post("/subtitles");
   expect(await subtitles()).toEqual(["online", 1]);
   await post("/stop");
+});
+
+/**
+ * Searches for subtitles of an episode with `script` as the online search. Resolves once the error answered is on the
+ * picture and in the log, with the error and all that was written there.
+ */
+async function brokenSearch(script: string, beforeStop?: () => Promise<void>) {
+  writeFileSync(python, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  await post("/cast", seen(1));
+  await playing(1);
+  output = errors = "";
+  const { ok, error } = await post("/subtitles");
+  expect(ok).toBe(false);
+  await until("the error on the picture", () => framesWith(error).length);
+  // Frames written from now on.
+  const before = output;
+  output = "";
+  await until("more frames", () => framesWith("").length > 10);
+  expect(framesWith("Looking for subtitles")).toEqual([]);
+  await until("the error in the log", () => errors.includes(error.replace("The subtitle search failed: ", "")));
+  await beforeStop?.();
+  await post("/stop");
+  return { error: error as string, written: before + output + errors };
+}
+
+test("a mistake in the account file is told by the file's name, and nothing of what it holds", async () => {
+  const account = join(home, "opensubtitles.json");
+  try {
+    for (const mistake of ['{ "username": "madeupname", "password": madeupsecret }', '"madeupsecret"', '{ "user": "madeupname", "password": "madeupsecret" }']) {
+      writeFileSync(account, mistake);
+      const { error, written } = await brokenSearch("echo '{}'");
+      expect(error).toContain("opensubtitles.json");
+      expect(error + written).not.toMatch(/madeup/);
+    }
+  } finally {
+    rmSync(account, { force: true });
+  }
+});
+
+test("an online search that answers anything but its JSON result says so, without what it printed", async () => {
+  for (const printed of ["Traceback: no module named subliminal", "{}", ""]) {
+    const { error, written } = await brokenSearch(`cat > /dev/null; echo '${printed}'`);
+    expect(error).toBe("The subtitle search failed: the online search gave no result that can be read");
+    expect(written).not.toContain("Traceback");
+  }
+});
+
+test("subtitles mpv refuses are told, and the next search goes past them", async () => {
+  const searches = join(home, "refused-searches");
+  const refused = join(home, "refused.srt");
+  writeFileSync(refused, "No dialogue here");
+  const { error } = await brokenSearch(
+    `cat >> ${searches}; echo >> ${searches}; echo '{"ok":true,"path":"${refused}","id":"refused","provider":"online","rejected":[]}'`,
+    async () => void (await post("/subtitles")),
+  );
+  expect(error).toContain("mpv");
+  const skipped = readFileSync(searches, "utf8").trim().split("\n").map((line) => JSON.parse(line).skip);
+  expect(skipped).toEqual([[], ["refused"]]);
 });
 
 test("the picture shows the episode's name and place for 4 seconds at each start, and the routes move in the list", async () => {

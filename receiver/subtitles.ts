@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { identify, label, parseTitle, type Guess, type PageInfo } from "./identify.ts";
 import type { Players } from "./players.ts";
 import type { SubtitleLanguage } from "./languages.ts";
@@ -13,6 +13,12 @@ type Origin = { url: string } | { id: string };
 
 const NOTHING: Result = { ok: false, error: "Nothing is playing" };
 const CHANGED: Result = { ok: false, error: "The video changed during the search" };
+
+/** A search that broke. What was already tried is not offered again at the next press. */
+function searchFailed(e: unknown): Result {
+  console.error(e);
+  return { ok: false, error: `The subtitle search failed: ${e instanceof Error ? e.message : e}`, more: true };
+}
 
 const seconds = (stamp: string) =>
   stamp.replace(",", ".").split(":").reduce((total, part) => total * 60 + Number(part), 0);
@@ -86,7 +92,7 @@ export class Subtitles {
       if (typed) this.typed = parseTitle(typed);
       const id = this.identity();
       await this.players.message(`Looking for subtitles${id ? `: ${label(id)}` : ""}...`, 60);
-      const result = await this.search(playing, id, another);
+      const result = await this.search(playing, id, another).catch(searchFailed);
       // Another video has its own search by now, and its own message.
       if (this.searching !== playing) return result;
       await this.players.message(result.ok ? `Subtitles: ${result.source}` : result.error, 4);
@@ -179,7 +185,7 @@ export class Subtitles {
       directory,
       duration: playing.duration,
       skip: [...this.seenOnline],
-      account: existsSync(accountFile) ? JSON.parse(readFileSync(accountFile, "utf8")) : undefined,
+      account: existsSync(accountFile) ? readAccount(accountFile) : undefined,
     };
     const proc = Bun.spawn([python, join(import.meta.dir, "search_subtitles.py")], {
       stdin: new Blob([JSON.stringify(request)]),
@@ -189,7 +195,7 @@ export class Subtitles {
     });
     const output = await new Response(proc.stdout).text();
     if (this.playing !== playing) return CHANGED;
-    const found = output ? JSON.parse(output) : { ok: false, error: "the search failed", rejected: [] };
+    const found = readResult(output);
     const other = this.seenOnline.size ? " other" : "";
     for (const rejected of found.rejected) this.seenOnline.add(rejected);
     if (!found.ok) {
@@ -201,6 +207,31 @@ export class Subtitles {
     const warning = found.warning ? ` - ${found.warning}` : "";
     return { path: found.path, title: found.provider, source: `${label(id)} (${found.provider})${warning}` };
   }
+}
+
+/** The parser's own error quotes the file, password included: it is never passed on. */
+function readAccount(file: string): object {
+  const text = readFileSync(file, "utf8");
+  let account: any;
+  try {
+    account = JSON.parse(text);
+  } catch {
+    throw new Error(`${basename(file)} is not valid JSON`);
+  }
+  const given = (value: unknown) => typeof value === "string" && value !== "";
+  if (!given(account?.username) || !given(account?.password)) {
+    throw new Error(`${basename(file)} needs a "username" and a "password", both in quotes`);
+  }
+  return account;
+}
+
+/** What is not a result may quote the request, account included: it is not passed on either. */
+function readResult(output: string) {
+  try {
+    const result = JSON.parse(output);
+    if (Array.isArray(result.rejected)) return result;
+  } catch {}
+  throw new Error("the online search gave no result that can be read");
 }
 
 async function download(url: string, headers: Record<string, string>): Promise<string | null> {
