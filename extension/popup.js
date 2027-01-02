@@ -5,8 +5,14 @@ let guess = "";
 
 const send = (action, extra = {}) => chrome.runtime.sendMessage({ action, tabId, ...extra });
 
+/** What to say of recorded entries the receiver did not take. */
+function notSaved({ count, full, error }) {
+  const lost = full ? ", and new ones are lost" : "";
+  return `The recording cannot be saved for now (${error}). Entries waiting: ${count}${lost}`;
+}
+
 async function refresh() {
-  const { candidates, recording, status } = await send("info");
+  const { candidates, recording, castError, status, waiting } = await send("info");
   $("count").textContent = candidates.length;
   $("streams").replaceChildren(
     ...candidates.map((url) => Object.assign(document.createElement("li"), { textContent: url })),
@@ -17,7 +23,13 @@ async function refresh() {
   guess = status.guess ?? "";
   if (!edited) $("title").value = guess;
   const place = status.place ? ` (${status.place} of ${status.episodes})` : "";
-  say(status.ok ? (status.state === "idle" ? "Receiver ready" : `${status.state}: ${status.title}${place}`) : status.error);
+  const state = status.state === "idle" ? "Receiver ready" : `${status.state}: ${status.title}${place}`;
+  say([
+    castError && `Last cast failed: ${castError}`,
+    waiting && notSaved(waiting),
+    // An error the line above gives is not repeated.
+    status.ok ? state : status.error !== waiting?.error && status.error,
+  ].filter(Boolean).join("\n"));
 }
 
 $("cast").onclick = async () => {
@@ -53,7 +65,11 @@ control("forward", "/seek", { seconds: 30 });
 
 $("record").onchange = async (e) => {
   const result = await send("record", { on: e.target.checked });
-  say(result.ok ? (e.target.checked ? "Recording: start the video, then cast" : "Recording stopped") : result.error);
+  if (!result.ok) return say(result.error);
+  const done = e.target.checked ? "Recording: start the video, then cast" : "Recording stopped";
+  say(done);
+  const { waiting } = await send("info");
+  if (waiting) say(`${done}\n${notSaved(waiting)}`);
 };
 
 for (const id of ["receiver", "token"]) {

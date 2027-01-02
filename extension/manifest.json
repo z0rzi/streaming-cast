@@ -3,7 +3,7 @@
   "name": "Streaming Cast",
   "version": "0.1.0",
   "description": "Cast the video in the current tab to the receiver.",
-  "permissions": ["webRequest", "storage", "scripting", "tabs", "debugger"],
+  "permissions": ["webRequest", "storage", "alarms", "scripting", "tabs", "debugger"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },
   "action": { "default_popup": "popup.html" },

@@ -7,18 +7,27 @@ const FILE_TYPE = /^video\/(mp4|webm|x-matroska)/i;
 // Headers a site may check. Cookies stay in the browser: only their presence is recorded.
 const FORWARDED = ["referer", "origin", "user-agent", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"];
 const MAX_CANDIDATES = 30;
+// Of recorded entries the receiver did not take yet, in characters. Session storage holds 10 MB in all.
+const MAX_UNSAVED = 4_000_000;
 
 // tabId -> { candidates: [{ url, headers }], subtitles: [{ url, headers }],
-//   episodeUrls: [{ url, at }], recording: session name | null }
+//   episodeUrls: [{ url, at }], recording: session name | null,
+//   lastCast: number of its last cast, castError: why that one failed | null }
 // Mirrored to session storage, as the browser stops an idle service worker.
 let tabs = {};
-const ready = chrome.storage.session.get("tabs").then((s) => { tabs = { ...s.tabs, ...tabs }; });
+// What is recorded and not saved yet, oldest first: [{ session, entry, size }]. Mirrored too, and kept when
+// the tab is closed.
+let unsaved = [];
+const ready = chrome.storage.session.get(["tabs", "unsaved"]).then((s) => {
+  tabs = { ...s.tabs, ...tabs };
+  unsaved = s.unsaved ?? [];
+});
 const persist = () => chrome.storage.session.set({ tabs });
-const tabState = (id) => (tabs[id] ??= { candidates: [], subtitles: [], episodeUrls: [], recording: null });
+const tabState = (id) => (tabs[id] ??= { candidates: [], subtitles: [], episodeUrls: [], recording: null, castError: null });
 
 const requests = new Map(); // requestId -> headers sent
-let captureQueue = {}; // session -> entries
 let captureTimer = null;
+let sending = null;
 
 async function call(path, body = {}) {
   const { receiver = "http://127.0.0.1:8765", token = "" } = await chrome.storage.local.get(["receiver", "token"]);
@@ -40,15 +49,45 @@ async function call(path, body = {}) {
   }
 }
 
+const persistUnsaved = () => chrome.storage.session.set({ unsaved }).catch(console.error);
+
+/** Takes the place of the entries left out while too many wait, so that the log says where its hole starts. */
+const isFull = (u) => u.entry.event === "full";
+
+/** Call it once `ready`. */
 function record(session, entry) {
-  (captureQueue[session] ??= []).push({ at: new Date().toISOString(), ...entry });
-  captureTimer ??= setTimeout(async () => {
-    const batch = captureQueue;
-    captureQueue = {};
+  const at = new Date().toISOString();
+  const size = JSON.stringify(entry).length;
+  if (unsaved.some((u) => u.session === session && isFull(u))) return;
+  const fits = unsaved.reduce((sum, u) => sum + u.size, size) <= MAX_UNSAVED;
+  unsaved.push(fits ? { session, entry: { at, ...entry }, size } : { session, entry: { at, event: "full" }, size: 0 });
+  captureTimer ??= setTimeout(() => {
     captureTimer = null;
-    for (const [name, entries] of Object.entries(batch)) await call("/capture", { session: name, entries });
+    persistUnsaved();
+    sendUnsaved();
   }, 1000);
 }
+
+/** One sending at a time, to keep the order. Gives the receiver's answer when it did not take the entries. */
+const sendUnsaved = () => (sending ??= sendAll().finally(() => { sending = null; }));
+
+async function sendAll() {
+  while (unsaved.length) {
+    // To send them again, even if the browser stops the worker before the answer. The next entry, or the
+    // popup, may do it sooner.
+    chrome.alarms.create("unsaved", { delayInMinutes: 0.5 });
+    const { session } = unsaved[0];
+    const batch = new Set(unsaved.filter((u) => u.session === session));
+    const result = await call("/capture", { session, entries: [...batch].map((u) => u.entry) });
+    if (!result.ok) return result;
+    unsaved = unsaved.filter((u) => !batch.has(u));
+    await persistUnsaved();
+  }
+  chrome.alarms.clear("unsaved");
+}
+
+chrome.alarms.onAlarm.addListener(() => ready.then(sendUnsaved));
+ready.then(sendUnsaved); // Left by a worker the browser stopped.
 
 chrome.webRequest.onSendHeaders.addListener(
   (d) => { if (d.tabId >= 0) requests.set(d.requestId, d.requestHeaders ?? []); },
@@ -206,6 +245,9 @@ async function cast(tab) {
   const current = ++run; // Ends the search for the episodes of the previous video.
   await ready;
   const state = tabState(tab.id);
+  state.lastCast = current;
+  state.castError = null;
+  persist();
   const badge = (text, color) => {
     chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color }).catch(() => {});
     chrome.action.setBadgeText({ tabId: tab.id, text }).catch(() => {});
@@ -217,7 +259,9 @@ async function cast(tab) {
   if (result.ok) await mainVideo(tab.id, true);
   if (state.recording) record(state.recording, { event: "cast", page: tab.url, video, about: request.page, result });
   badge(result.ok ? "ON" : "!", result.ok ? "#2e7d32" : "#c62828");
-  chrome.storage.session.set({ lastResult: result });
+  // A cast replaced by another one fails too: that is no news of the last one.
+  if (!result.ok && state.lastCast === current) state.castError = result.error;
+  persist();
   if (result.queue) queueEpisodes(tab, result.queue, current).catch(console.error);
   return result;
 }
@@ -286,8 +330,13 @@ chrome.commands.onCommand.addListener((command, tab) => {
 
 const actions = {
   async info({ tabId }) {
-    const { candidates, recording } = tabState(tabId);
-    return { candidates: candidates.map((c) => c.url), recording, status: await call("/status") };
+    // What waits is sent now, so that the popup tells how it stands.
+    const [status, refusal] = await Promise.all([call("/status"), sendUnsaved()]);
+    const { candidates, recording, castError } = tabState(tabId);
+    const waiting = refusal && unsaved.length
+      ? { count: unsaved.length, full: unsaved.some(isFull), error: refusal.error }
+      : null;
+    return { candidates: candidates.map((c) => c.url), recording, castError, status, waiting };
   },
   cast: async ({ tabId }) => cast(await chrome.tabs.get(tabId)),
   /** Reloads the tab when starting, so the log holds the page's first requests. */
