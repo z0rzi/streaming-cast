@@ -398,3 +398,46 @@ test("a host that wants scrambled addresses is never asked for a plain one", asy
     host.stop(true);
   }
 });
+
+test("the scrambled playlists of a list are forgotten once another cast replaced it, and no sooner", async () => {
+  for (const n of [1, 2, 3]) site.add(`list${n}.m3u8`, 12);
+  const host = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req) => new Response(Bun.file(join(site.directory, new URL(unscramble(req.url)).pathname))),
+  });
+  const from = (name: string) => ({ duration: 12, candidates: [{ url: scramble(`${host.url}${name}.m3u8`), headers: {} }] });
+  /** What each player has open, hidden ones included. */
+  const opened = async () => {
+    const names = readdirSync(sockets).filter((name) => name.endsWith(".sock"));
+    const paths = await Promise.all(names.map((name) => askMpv(join(sockets, name), "get_property", "path").catch(() => null)));
+    return paths.filter((path) => path !== null) as string[];
+  };
+  const statuses = (addresses: string[]) => Promise.all(addresses.map(async (url) => (await fetch(url)).status));
+  try {
+    const { queue } = await post("/cast", { ...seen(1), ...from("list1") });
+    for (const n of [2, 3]) {
+      expect(await post("/queue", { queue: queue.id, wanted: pageOf(n), ...seen(n), ...from(`list${n}`) })).toMatchObject({ ok: true });
+    }
+    expect(await post("/next")).toEqual({ ok: true });
+    // The one kept, the one on screen, and a hidden one.
+    await until("the three episodes to be open", async () => (await opened()).length === 3);
+    const former = await opened();
+    expect(new Set(former).size).toBe(3);
+    expect(await statuses(former)).toEqual([200, 200, 200]);
+
+    // Refused before it changes anything: the former list still plays.
+    expect(await post("/cast", { ...seen(1), candidates: [], encrypted: true })).toMatchObject({ ok: false });
+    expect(await statuses(former)).toEqual([200, 200, 200]);
+    expect(await post("/previous")).toEqual({ ok: true });
+
+    expect(await post("/cast", { ...seen(1), ...from("list1") })).toMatchObject({ ok: true });
+    const current = await opened();
+    expect(former).not.toContain(current[0]!);
+    expect(await statuses(former)).toEqual([404, 404, 404]);
+    expect(await statuses(current)).toEqual([200]);
+  } finally {
+    await post("/stop");
+    host.stop(true);
+  }
+});

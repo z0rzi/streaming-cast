@@ -59,6 +59,8 @@ export class Players {
 
   /** Called when the subtitle key is pressed in the window of the player on screen. */
   onSubtitleKey = () => {};
+  /** Called once a cast has taken the place of everything there was, or failed, with the addresses still of use. */
+  onCastSettled = (_stillOfUse: string[]) => {};
 
   constructor(private socketDirectory: string, private options: PlayersOptions) {
     if (options.bufferDirectory) mkdirSync(options.bufferDirectory, { recursive: true });
@@ -80,6 +82,8 @@ export class Players {
       this.showName(list);
       request.onShown?.();
     } else await this.stop();
+    // Not when overtaken by another cast: the video before may still be on screen.
+    this.onCastSettled(this.list?.episodes.map(({ url }) => url) ?? []);
     return outcome;
   }
 

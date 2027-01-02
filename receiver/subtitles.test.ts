@@ -1,6 +1,9 @@
-import { expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { EpisodeServer } from "./episodes.fixture.ts";
 import { subtitleLanguage } from "./languages.ts";
-import { isDialogue } from "./subtitles.ts";
+import { Players } from "./players.ts";
+import { isDialogue, Subtitles } from "./subtitles.ts";
 
 const vtt = (line: string, count = 100, step = 10) =>
   "WEBVTT\n\n" +
@@ -22,3 +25,39 @@ test("rejects the previous video's file", () => {
 });
 
 test("an unsupported language is refused", () => expect(() => subtitleLanguage("xx")).toThrow("not supported"));
+
+describe("the video's own subtitles", () => {
+  const server = new EpisodeServer();
+  const { url } = server.add("film.mkv", 30, { subtitles: ["eng", "spa", "fre"] });
+  const players = new Players(server.directory, {
+    ytdlSubtitles: "fr",
+    extraArgs: ["--no-config", "--really-quiet", "--vo=null", "--ao=null"],
+    bufferBytes: 1024 ** 3,
+    bufferDirectory: server.directory,
+    episodesAhead: 0,
+    comfortable: { from: 300, under: 120 },
+  });
+  afterAll(async () => {
+    await players.stop();
+    server.close();
+  });
+
+  test("are those in the language set, not the stream's default, and another press goes past them", async () => {
+    const subtitles = new Subtitles(players, {
+      language: subtitleLanguage("fr"),
+      directory: server.directory,
+      python: join(server.directory, "no-python"),
+      accountFile: join(server.directory, "no-account"),
+    });
+    expect(await players.play({ url, resolvePage: false })).toEqual({ ok: true });
+    await subtitles.reset({ page: { url: "https://films.example/metropolis", title: "Metropolis (1927)" }, files: [] });
+    const showing = async () => (await players.subtitleTracks()).find((track) => track.selected)?.lang;
+    expect(await showing()).toBe("eng");
+
+    expect(await subtitles.next()).toEqual({ ok: true, source: "from the video" });
+    expect(await showing()).toBe("fre");
+    // No other in French: the search goes on online, which is not there.
+    expect((await subtitles.next()).ok).toBe(false);
+    expect(await showing()).toBe("fre");
+  }, 20_000);
+});

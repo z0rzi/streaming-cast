@@ -74,13 +74,18 @@ export class ScrambledPlaylists {
   private streams = new Map<string, Record<string, string>>(); // id -> headers
   private server: ReturnType<typeof Bun.serve> | null = null;
 
-  /** The address to give mpv for the playlist. Works as long as the receiver runs. */
+  /** The address to give mpv for the playlist. Works until a `forgetAllBut` that leaves it out. */
   addressOf({ url, headers }: RemoteFile): string {
     // For mpv alone, on this computer.
     this.server ??= Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 60, fetch: (req) => this.answer(req) });
     const id = crypto.randomUUID();
     this.streams.set(id, headers);
     return this.local(id, url);
+  }
+
+  /** Forgets every playlist but those of these addresses, which may also be others than its own. */
+  forgetAllBut(addresses: string[]) {
+    for (const id of this.streams.keys()) if (!addresses.some((address) => address.includes(id))) this.streams.delete(id);
   }
 
   close() {
