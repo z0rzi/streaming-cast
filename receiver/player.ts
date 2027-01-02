@@ -1,21 +1,7 @@
-import { existsSync, readdirSync, rmSync } from "node:fs";
-import { connect, type Socket } from "node:net";
+import { Mpv, type MpvEvent } from "./mpv.ts";
 
+export { displayFor } from "./mpv.ts";
 export type Outcome = { ok: true } | { ok: false; error: string };
-type Message = {
-  request_id?: number;
-  error?: string;
-  data?: unknown;
-  event?: string;
-  playlist_entry_id?: number;
-  reason?: string;
-  file_error?: string;
-  /** Of a line of mpv's log. */
-  text?: string;
-  args?: string[];
-  /** Of a property observed. */
-  name?: string;
-};
 
 /** On the picture, until a moment of the clock. */
 type Shown = { text: string; until: number };
@@ -30,8 +16,6 @@ const NEXT_KEY = ">";
 const PREVIOUS_KEY = "<";
 // mpv's own _ also cycles to "no video", which closes the window and leaves no way back.
 const QUALITY_KEY = "_";
-// Pressed by the receiver alone, as mpv takes several commands at once from a key only.
-const OUTPUTS_KEY = "Ctrl+Alt+Shift+F12";
 
 /** The track of an episode that is the same as one chosen in another, if its language is named the same. */
 function sameTrack<T extends Track>(tracks: T[], { lang, title, forced }: Chosen): T | undefined {
@@ -133,11 +117,6 @@ const OPENING = 20;
 const FULL_SPEED = 60;
 /** Seconds between two steps of the pace. */
 const PACE_EVERY = 5;
-/** Seconds left to mpv to answer a command. */
-const ANSWERS_WITHIN = 15;
-const NO_ANSWER = `no answer in ${ANSWERS_WITHIN} s`;
-/** Seconds left to mpv to exit by itself, before it is killed. */
-const EXITS_WITHIN = 3;
 /** A site that asks to wait longer than this, in seconds, refuses the video. */
 const WAIT_AT_MOST = 20;
 /**
@@ -185,39 +164,15 @@ function memoryShare(bufferBytes: number) {
   return { ahead, back, file: bufferBytes - ahead - back };
 }
 
-/**
- * Without a display, mpv plays the sound alone. A shell opened over SSH or in an old tmux session does
- * not name the desktop's: find it. None at all is fine too, as mpv can draw without a desktop.
- */
-export function displayFor(env: Record<string, string | undefined>, files = readdirSync): Record<string, string> {
-  if (env.WAYLAND_DISPLAY || env.DISPLAY || !env.XDG_RUNTIME_DIR) return {};
-  try {
-    const socket = files(env.XDG_RUNTIME_DIR).find((name) => /^wayland-\d+$/.test(name));
-    return socket ? { WAYLAND_DISPLAY: socket } : {};
-  } catch {
-    return {};
-  }
-}
-
-/** One long-lived mpv, driven over its JSON IPC socket. Once it is closed, no other is started. */
+/** One long-lived mpv, and the video it plays. Once it is closed, no other is started. */
 export class Player {
-  private socket: Socket | null = null;
+  private mpv: Mpv;
   private starting: Promise<void> | null = null;
-  private nextId = 1;
-  private pending = new Map<number, (m: Message) => void>();
   private outcomes = new Map<number, Outcome>();
   private waiters = new Map<number, (o: Outcome) => void>();
   private currentEntry = 0;
   /** The playlist entry of the last request, or null while it is being asked. */
   private requested: number | null = null;
-  private proc: Bun.Subprocess | null = null;
-  /** It was told to close. */
-  private closed = false;
-  /** mpv has gone, or is going. */
-  private quitting = false;
-  /** It left a command without an answer, and has said nothing since. */
-  private hangs = false;
-  private exiting: Promise<number | "killed" | undefined> | null = null;
   private hidden: boolean;
   /** The seconds to fetch ahead, when not as much as the player may hold. */
   private loadLimit: number | null = null;
@@ -263,7 +218,10 @@ export class Player {
   /** Called when mpv has gone, whoever closed it. */
   onClosed = () => {};
 
-  constructor(private socketPath: string, private options: PlayerOptions) {
+  constructor(socketPath: string, private options: PlayerOptions) {
+    this.mpv = new Mpv(socketPath);
+    this.mpv.onEvent = (e) => this.onEvent(e);
+    this.mpv.onClosed = () => this.reset();
     this.hidden = options.hidden ?? false;
     this.paced = options.loadSpeed ? FULL_SPEED : Infinity;
   }
@@ -315,7 +273,7 @@ export class Player {
   }
 
   async status() {
-    if (!this.socket) return { state: "idle" as const };
+    if (!this.mpv.running) return { state: "idle" as const };
     const [idle, paused, atEnd, title, position, duration] = await Promise.all(
       ["idle-active", "pause", "eof-reached", "media-title", "time-pos", "duration"].map((n) =>
         this.command("get_property", n).catch(() => null),
@@ -447,19 +405,11 @@ export class Player {
    */
   private async setOutputs(vo: string, ao: string, position?: number) {
     position ??= await this.position();
-    const id = this.nextId++;
-    const commands = [
+    await this.mpv.commandsAtOnce("set outputs", [
       // No video is open yet otherwise.
       ...(position === undefined ? [] : [`no-osd seek ${position} absolute+exact`]),
       `no-osd set vo ${JSON.stringify(vo)}`,
       `no-osd set ao ${JSON.stringify(ao)}`,
-      `script-message cast-done ${id}`,
-    ];
-    const done = this.reply(id, "set outputs");
-    await Promise.all([
-      this.command("keybind", OUTPUTS_KEY, commands.join("; ")),
-      this.command("keypress", OUTPUTS_KEY),
-      done,
     ]);
   }
 
@@ -474,7 +424,7 @@ export class Player {
    */
   async holdLoading() {
     this.loadLimit = HELD;
-    if (this.socket) await this.applyLoadLimit();
+    if (this.mpv.running) await this.applyLoadLimit();
   }
 
   /** Fetches again, up to `limit` seconds ahead, by default as much as the player may hold. */
@@ -493,7 +443,7 @@ export class Player {
 
   /** Lets mpv fetch one more step, if it has done the one before. */
   private async pace(step: number) {
-    if (!this.socket || this.opening || this.loadLimit === HELD) return;
+    if (!this.mpv.running || this.opening || this.loadLimit === HELD) return;
     const [state, paused] = await Promise.all([
       this.command("get_property", "demuxer-cache-state") as Promise<CacheState>,
       this.command("get_property", "pause"),
@@ -552,10 +502,10 @@ export class Player {
   }
 
   async togglePause() {
-    if (this.socket) await this.command("cycle", "pause");
+    if (this.mpv.running) await this.command("cycle", "pause");
   }
   async seek(seconds: number) {
-    if (this.socket) await this.command("seek", seconds, "relative+exact");
+    if (this.mpv.running) await this.command("seek", seconds, "relative+exact");
   }
 
   /** Goes to the stream's next quality, and never to "no video". */
@@ -604,7 +554,7 @@ export class Player {
   /** mpv shows one text at a time: a message goes under the name, and stays alone after it. */
   private async write() {
     clearTimeout(this.nextWrite);
-    if (!this.socket) return;
+    if (!this.mpv.running) return;
     const now = Date.now();
     const shown = [this.name, this.said].filter((t) => t !== null && t.until > now) as Shown[];
     const left = shown.map(({ until }) => until - now);
@@ -613,74 +563,21 @@ export class Player {
   }
 
   /** Resolves once mpv has exited. */
-  async close() {
-    this.closed = true;
-    this.proc?.kill();
-    await this.exitOrKill();
-    rmSync(this.socketPath, { force: true });
-  }
-
-  /** Waits for an mpv that is going, and kills it if it hangs. Gives its exit code, unless it was killed. */
-  private exitOrKill() {
-    return (this.exiting ??= this.waitOrKill());
-  }
-
-  private async waitOrKill() {
-    const { proc } = this;
-    let killed = false;
-    const timer = setTimeout(() => {
-      killed = true;
-      proc?.kill("SIGKILL");
-    }, EXITS_WITHIN * 1000);
-    const code = await proc?.exited;
-    clearTimeout(timer);
-    return killed ? "killed" : code;
+  close() {
+    return this.mpv.close();
   }
 
   /** Whether the owner closed mpv, with a key or its window. Not so when it runs, crashed or was told to close. */
-  async closedByOwner(): Promise<boolean> {
-    // mpv tells that it quits after what fails because of it: let it come.
-    await this.command("get_property", "pid").catch(() => {});
-    if (!this.quitting || this.closed) return false;
-    const exit = await this.exitOrKill();
-    return exit === 0 || exit === "killed";
+  closedByOwner(): Promise<boolean> {
+    return this.mpv.closedByOwner();
   }
 
   private set(name: string, value: unknown) {
     return this.command("set_property", name, value);
   }
 
-  private command(...command: unknown[]): Promise<unknown> {
-    if (!this.socket) return Promise.reject(new Error("mpv is not running"));
-    const what = command.slice(0, 2).join(" ").trim();
-    // Each command of a series would wait as long again.
-    if (this.hangs) return Promise.reject(new Error(`mpv ${what}: ${NO_ANSWER}`));
-    const request_id = this.nextId++;
-    const reply = this.reply(request_id, what);
-    this.socket.write(JSON.stringify({ command, request_id }) + "\n");
-    return reply;
-  }
-
-  private reply(id: number, what: string): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      if (!this.socket) return reject(new Error("mpv is not running"));
-      const timer = setTimeout(() => {
-        this.hangs = true;
-        // Whatever it says to this, once it can, tells that it no longer hangs.
-        this.socket?.write(JSON.stringify({ command: ["get_property", "pid"] }) + "\n");
-        this.settleReply(id, { error: NO_ANSWER });
-      }, ANSWERS_WITHIN * 1000);
-      this.pending.set(id, (m) => {
-        clearTimeout(timer);
-        if (m.error === "success") resolve(m.data);
-        else reject(new Error(`mpv ${what}: ${m.error}`));
-      });
-    });
-  }
-
-  private settleReply(id: number, m: Message) {
-    this.pending.get(id)?.(m);
-    this.pending.delete(id);
+  private command(...command: unknown[]) {
+    return this.mpv.command(...command);
   }
 
   private waitFor(id: number): Promise<Outcome> {
@@ -702,8 +599,7 @@ export class Player {
     this.waiters.delete(id);
   }
 
-  private onMessage(m: Message) {
-    this.hangs = false;
+  private onEvent(m: MpvEvent) {
     if (m.event === "start-file" || m.event === "seek") {
       this.startedAt = null;
       this.playing = false;
@@ -725,7 +621,6 @@ export class Player {
     else if (m.event === "client-message" && m.args?.[0] === "cast-subtitles") this.onSubtitleKey();
     else if (m.event === "client-message" && m.args?.[0] === "cast-next") this.onNextKey();
     else if (m.event === "client-message" && m.args?.[0] === "cast-previous") this.onPreviousKey();
-    else if (m.event === "client-message" && m.args?.[0] === "cast-done") this.settleReply(Number(m.args[1]), { error: "success" });
     else if (m.event === "client-message" && m.args?.[0] === "cast-quality") this.nextQuality().catch(console.error);
     else if (m.event === "property-change" && m.name === "demuxer-cache-state") {
       this.limitBuffer(m.data as CacheState | undefined);
@@ -735,11 +630,10 @@ export class Player {
     else if (m.event === "property-change" && m.name === "eof-reached") this.noteStop(Boolean(m.data)).catch(() => {});
     else if (m.event === "end-file") {
       const id = m.playlist_entry_id ?? 0;
-      if (m.reason === "quit") this.quitting = true;
       const played = id === this.requested && this.outcomes.get(id)?.ok;
       this.settle(id, { ok: false, error: m.file_error ?? m.reason ?? "stopped" });
       if (played && (m.reason === "eof" || m.reason === "error")) this.onEnded();
-    } else if (!m.event && m.request_id) this.settleReply(m.request_id, m);
+    }
   }
 
   private noteLog(text: string) {
@@ -799,44 +693,21 @@ export class Player {
   }
 
   private ensureRunning(): Promise<void> {
-    if (this.closed || this.quitting) return Promise.reject(new Error("mpv was closed"));
-    // The socket is there before mpv is ready.
-    if (this.socket && !this.starting) return Promise.resolve();
+    if (this.mpv.over) return Promise.reject(new Error("mpv was closed"));
+    // It takes commands before it is set up.
+    if (this.mpv.running && !this.starting) return Promise.resolve();
     this.starting ??= this.launch().finally(() => (this.starting = null));
     return this.starting;
   }
 
   private async launch() {
-    rmSync(this.socketPath, { force: true });
     const { bufferBytes, bufferDirectory, extraArgs = [] } = this.options;
     const bufferArgs = [
       // Holds as such when mpv cannot write its file, and falls back to memory.
       `--demuxer-max-bytes=${bufferBytes}`,
       ...(bufferDirectory ? [`--demuxer-cache-dir=${bufferDirectory}`] : []),
     ];
-    const proc = Bun.spawn(["mpv", ...MPV_ARGS, ...bufferArgs, `--input-ipc-server=${this.socketPath}`, ...extraArgs], {
-      env: { ...process.env, ...displayFor(process.env) },
-      stdout: "inherit",
-      stderr: "inherit",
-    });
-    this.proc = proc;
-    for (let i = 0; i < 100 && !existsSync(this.socketPath); i++) {
-      if (proc.exitCode !== null || proc.signalCode) throw new Error(`mpv exited with ${proc.signalCode ?? `code ${proc.exitCode}`}`);
-      await Bun.sleep(100);
-    }
-    const socket = connect(this.socketPath);
-    await new Promise<void>((resolve, reject) => socket.once("connect", resolve).once("error", reject));
-
-    let buffer = "";
-    socket.setEncoding("utf8");
-    socket.on("data", (chunk: string) => {
-      const lines = (buffer + chunk).split("\n");
-      buffer = lines.pop() ?? "";
-      for (const line of lines) if (line) this.onMessage(JSON.parse(line));
-    });
-    socket.on("error", () => {});
-    socket.on("close", () => this.reset());
-    this.socket = socket;
+    await this.mpv.start([...MPV_ARGS, ...bufferArgs, ...extraArgs]);
     for (const name of ["vo", "ao"]) this.initial[name] = await this.command("get_property_string", name);
     for (const name of ["cache-secs", "alang", "slang", "stream-lavf-o"]) this.initial[name] = await this.command("get_property", name);
     await this.command("observe_property", 1, "demuxer-cache-state");
@@ -856,18 +727,11 @@ export class Player {
 
   /** mpv was closed. */
   private reset() {
-    this.socket = null;
-    this.quitting = true;
     this.playing = false;
     clearTimeout(this.nextWrite);
     clearInterval(this.pacer);
-    for (const reply of this.pending.values()) reply({ error: "mpv was closed" });
     for (const done of this.waiters.values()) done({ ok: false, error: "mpv was closed" });
-    this.pending.clear();
     this.waiters.clear();
-    rmSync(this.socketPath, { force: true });
-    // One that its owner quit can hang before it releases the screen.
-    this.exitOrKill();
     this.onClosed();
   }
 }
