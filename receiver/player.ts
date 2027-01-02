@@ -133,6 +133,11 @@ const OPENING = 20;
 const FULL_SPEED = 60;
 /** Seconds between two steps of the pace. */
 const PACE_EVERY = 5;
+/** Seconds left to mpv to answer a command. */
+const ANSWERS_WITHIN = 15;
+const NO_ANSWER = `no answer in ${ANSWERS_WITHIN} s`;
+/** Seconds left to mpv to exit by itself, before it is killed. */
+const EXITS_WITHIN = 3;
 /** A site that asks to wait longer than this, in seconds, refuses the video. */
 const WAIT_AT_MOST = 20;
 /**
@@ -208,6 +213,9 @@ export class Player {
   private closed = false;
   /** mpv has gone, or is going. */
   private quitting = false;
+  /** It left a command without an answer, and has said nothing since. */
+  private hangs = false;
+  private exiting: Promise<number | "killed" | undefined> | null = null;
   private hidden: boolean;
   /** The seconds to fetch ahead, when not as much as the player may hold. */
   private loadLimit: number | null = null;
@@ -609,8 +617,25 @@ export class Player {
   async close() {
     this.closed = true;
     this.proc?.kill();
-    await this.proc?.exited;
+    await this.exitOrKill();
     rmSync(this.socketPath, { force: true });
+  }
+
+  /** Waits for an mpv that is going, and kills it if it hangs. Gives its exit code, unless it was killed. */
+  private exitOrKill() {
+    return (this.exiting ??= this.waitOrKill());
+  }
+
+  private async waitOrKill() {
+    const { proc } = this;
+    let killed = false;
+    const timer = setTimeout(() => {
+      killed = true;
+      proc?.kill("SIGKILL");
+    }, EXITS_WITHIN * 1000);
+    const code = await proc?.exited;
+    clearTimeout(timer);
+    return killed ? "killed" : code;
   }
 
   /** Whether the owner closed mpv, with a key or its window. Not so when it runs, crashed or was told to close. */
@@ -618,7 +643,8 @@ export class Player {
     // mpv tells that it quits after what fails because of it: let it come.
     await this.command("get_property", "pid").catch(() => {});
     if (!this.quitting || this.closed) return false;
-    return (await this.proc?.exited) === 0;
+    const exit = await this.exitOrKill();
+    return exit === 0 || exit === "killed";
   }
 
   private set(name: string, value: unknown) {
@@ -627,8 +653,11 @@ export class Player {
 
   private command(...command: unknown[]): Promise<unknown> {
     if (!this.socket) return Promise.reject(new Error("mpv is not running"));
+    const what = command.slice(0, 2).join(" ").trim();
+    // Each command of a series would wait as long again.
+    if (this.hangs) return Promise.reject(new Error(`mpv ${what}: ${NO_ANSWER}`));
     const request_id = this.nextId++;
-    const reply = this.reply(request_id, command.slice(0, 2).join(" "));
+    const reply = this.reply(request_id, what);
     this.socket.write(JSON.stringify({ command, request_id }) + "\n");
     return reply;
   }
@@ -636,7 +665,17 @@ export class Player {
   private reply(id: number, what: string): Promise<unknown> {
     return new Promise((resolve, reject) => {
       if (!this.socket) return reject(new Error("mpv is not running"));
-      this.pending.set(id, (m) => (m.error === "success" ? resolve(m.data) : reject(new Error(`mpv ${what}: ${m.error}`))));
+      const timer = setTimeout(() => {
+        this.hangs = true;
+        // Whatever it says to this, once it can, tells that it no longer hangs.
+        this.socket?.write(JSON.stringify({ command: ["get_property", "pid"] }) + "\n");
+        this.settleReply(id, { error: NO_ANSWER });
+      }, ANSWERS_WITHIN * 1000);
+      this.pending.set(id, (m) => {
+        clearTimeout(timer);
+        if (m.error === "success") resolve(m.data);
+        else reject(new Error(`mpv ${what}: ${m.error}`));
+      });
     });
   }
 
@@ -665,6 +704,7 @@ export class Player {
   }
 
   private onMessage(m: Message) {
+    this.hangs = false;
     if (m.event === "start-file" || m.event === "seek") {
       this.startedAt = null;
       this.playing = false;
@@ -827,6 +867,8 @@ export class Player {
     this.pending.clear();
     this.waiters.clear();
     rmSync(this.socketPath, { force: true });
+    // One that its owner quit can hang before it releases the screen.
+    this.exitOrKill();
     this.onClosed();
   }
 }

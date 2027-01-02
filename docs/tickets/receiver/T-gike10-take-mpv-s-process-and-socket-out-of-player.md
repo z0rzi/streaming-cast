@@ -5,7 +5,7 @@ priority: later
 origin: agent
 filed: 2027-01-01
 from: docs/reviews/2027-01-01-full-review.md
-blocked_by: [T-mis39, T-loni98, T-piki42]
+blocked_by: [T-loni98, T-piki42]
 ---
 # T-gike10: Take mpv's process and socket out of Player
 

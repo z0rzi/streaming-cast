@@ -5,7 +5,7 @@ priority: later
 origin: agent
 filed: 2027-01-01
 from: docs/reviews/2027-01-01-full-review.md
-blocked_by: [T-mis39, T-afov9, T-boge35, T-ubig51]
+blocked_by: [T-afov9, T-boge35, T-ubig51]
 ---
 # T-piki42: Share the helpers copied between the player tests
 
