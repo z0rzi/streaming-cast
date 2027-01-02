@@ -248,6 +248,54 @@ test("a video with no name of its own has the tab's title", async () => {
   await post("/stop");
 });
 
+test("a protected video is refused as such, whether its stream or the page's player says so", async () => {
+  const host = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://key"\n#EXTINF:30,\na.ts\n#EXT-X-ENDLIST\n'),
+  });
+  const refused = { ok: false, error: "This video is DRM-protected, so it cannot be cast" };
+  try {
+    const candidates = [{ url: `${host.url}a.m3u8`, headers: {} }];
+    expect(await post("/cast", { ...seen(1), candidates })).toMatchObject(refused);
+  } finally {
+    host.stop(true);
+  }
+  // The clear stream beside it is the ad.
+  expect(await post("/cast", { ...seen(1, ad), duration: 1400, encrypted: true })).toMatchObject(refused);
+});
+
+test("streams that only the browser may read are told as refused, each reason once", async () => {
+  // The page is there too, as yt-dlp is given its address next.
+  const statuses: Record<string, number> = { "/a.m3u8": 403, "/b.m3u8": 403, "/c.m3u8": 410 };
+  const host = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req) => new Response(null, { status: statuses[new URL(req.url).pathname] ?? 404 }),
+  });
+  try {
+    const candidates = ["a", "b", "c"].map((name) => ({ url: `${host.url}${name}.m3u8`, headers: {} }));
+    const { ok, error } = await post("/cast", { ...seen(1), pageUrl: `${host.url}tv/456/1/1`, candidates });
+    expect(ok).toBe(false);
+    expect(error).toBe("Streams found, but refused outside the browser (403, 410)");
+  } finally {
+    host.stop(true);
+  }
+});
+
+test("a page that opens another video than the one on screen is refused, and nothing is left playing", async () => {
+  // Stands for a page yt-dlp reads: mpv opens the address it is given, a video of 30 seconds.
+  const page = { ...seen(1), pageUrl: streams[0]!.url, candidates: [] };
+  expect(await post("/cast", { ...page, duration: 1400 })).toMatchObject({
+    ok: false,
+    error: "Only another video of this page could be read",
+  });
+  expect((await post("/status")).state).toBe("idle");
+  // The same page is fine when the lengths agree.
+  expect(await post("/cast", page)).toMatchObject({ ok: true, via: "yt-dlp" });
+  await post("/stop");
+});
+
 test("a host that wants scrambled addresses is never asked for a plain one", async () => {
   site.add("film.m3u8", 12);
   const plain: string[] = [];

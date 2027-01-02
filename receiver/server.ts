@@ -95,22 +95,34 @@ function addressToPlay(stream: Probe, headers: Record<string, string>): string {
   return isHls(stream) && isScrambled(url) ? scrambledPlaylists.addressOf({ url, headers }) : url;
 }
 
+/** Tries the streams a tab loaded. The one on screen, if any, comes with what makes the request to play it, once it is accepted. */
+async function findStream(req: CastRequest) {
+  const candidates = (req.candidates ?? []).filter((c) => isWeb(c.url));
+  const probes = await Promise.all(candidates.map((c) => probe(c)));
+  const best = pickBest(probes, req);
+  if (!best) return { probes, best };
+  const { headers } = candidates.find((c) => c.url === best.url)!;
+  const request = (): PlayRequest => ({
+    url: addressToPlay(best, headers),
+    headers,
+    title: nameOf(req),
+    resolvePage: false,
+    segmented: best.kind !== "file",
+  });
+  return { probes, best, request };
+}
+
 async function cast(req: CastRequest) {
   const play = (request: PlayRequest) => players.play({ ...request, onShown: useSubtitlesOf(req) });
 
   if (!isWeb(req.pageUrl)) return { ok: false, error: "This tab is not a web page" };
-  const title = nameOf(req);
-  const pageRequest = { url: req.pageUrl, title, start: req.position, resolvePage: true };
+  const pageRequest = { url: req.pageUrl, title: nameOf(req), start: req.position, resolvePage: true };
   // Its titles are whole, and not made like those of films and episodes.
   if (isYouTube(req.pageUrl)) return { via: "yt-dlp", ...(await play({ ...pageRequest, title: req.title })) };
 
-  const candidates = (req.candidates ?? []).filter((c) => isWeb(c.url));
-  const probes = await Promise.all(candidates.map((c) => probe(c)));
-  const best = pickBest(probes, req);
+  const { probes, best, request } = await findStream(req);
   if (best) {
-    const { headers } = candidates.find((c) => c.url === best.url)!;
-    const start = best.live ? undefined : req.position;
-    const played = await play({ url: addressToPlay(best, headers), headers, title, start, resolvePage: false, segmented: best.kind !== "file" });
+    const played = await play({ ...request(), start: best.live ? undefined : req.position });
     return { via: best.kind, url: best.url, ...played, probes };
   }
   if (req.encrypted || probes.some((p) => p.drm)) {
@@ -153,18 +165,14 @@ async function addToQueue(req: QueueRequest) {
   if (!wanted) return refuse("Not the address of an episode");
   if (shown && (shown.season !== wanted.season || shown.number !== wanted.number)) return missing("The site opened another episode");
 
-  const candidates = (req.candidates ?? []).filter((c) => isWeb(c.url));
-  const best = pickBest(await Promise.all(candidates.map((c) => probe(c))), req);
+  const { best, request } = await findStream(req);
   if (!best || best.live) return refuse("No stream to play");
   const length = best.duration ?? req.duration;
   if (!length || length < current.minimum) return refuse("Only a short video, probably an ad");
   if (current.first && !sameSource(current.first, best)) return refuse("Another source than the one cast: format or audio language differs");
   if (current.streams.has(streamKey(best.url))) return missing("Same stream as another episode");
 
-  const { headers } = candidates.find((c) => c.url === best.url)!;
-  const segmented = best.kind !== "file";
-  const episode = { url: addressToPlay(best, headers), headers, title: nameOf(req), resolvePage: false, segmented, onShown: useSubtitlesOf(req) };
-  if (queue !== current || !players.add(episode)) return refuse("The player was stopped");
+  if (queue !== current || !players.add({ ...request(), onShown: useSubtitlesOf(req) })) return refuse("The player was stopped");
   current.streams.add(streamKey(best.url));
   current.left--;
   return { ok: true, url: best.url, next: current.left > 0 ? nextEpisodeUrls(req.wanted, req.page?.seasons) : [] };
