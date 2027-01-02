@@ -81,7 +81,7 @@ export function sameSource(a: Probe, b: Probe): boolean {
   return !a.audio || !b.audio || a.audio.some((language) => b.audio!.includes(language));
 }
 
-/** Fetch a candidate the way the Pi would, without the browser's session. */
+/** Fetch a candidate the way the receiver does, without the browser's session. */
 export async function probe({ url, headers }: RemoteFile, followVariant = true): Promise<Probe> {
   const result: Probe = { url, status: null, kind: "unknown", drm: false, live: false, duration: null };
   const abort = new AbortController();
