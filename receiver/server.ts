@@ -9,6 +9,7 @@ import { Players } from "./players.ts";
 import { subtitleLanguage } from "./languages.ts";
 import { isHls, pickBest, probe, sameLength, sameSource, type Probe, type RemoteFile } from "./probe.ts";
 import { isScrambled, ScrambledPlaylists, streamKey } from "./scrambled.ts";
+import { numberSettings } from "./settings.ts";
 import { Subtitles } from "./subtitles.ts";
 
 type CastRequest = {
@@ -37,15 +38,15 @@ const configDir = env.CAST_CONFIG_DIR ?? join(homedir(), ".config/streaming-cast
 const captureDir = env.CAST_CAPTURE_DIR ?? join(import.meta.dir, "../captures");
 const token = loadToken();
 const language = subtitleLanguage(env.CAST_SUB_LANG ?? "en");
-const episodesAhead = Number(env.CAST_LOAD_AHEAD ?? 4);
+const { port, episodesAhead, bufferBytes, loadSpeed, comfortable } = numberSettings(env);
 const players = new Players(env.XDG_RUNTIME_DIR ?? tmpdir(), {
   ytdlSubtitles: language.ytdl,
   extraArgs: env.CAST_MPV_ARGS?.split(" ").filter(Boolean),
-  bufferBytes: Number(env.CAST_BUFFER_GB ?? 3) * 1024 ** 3,
+  bufferBytes,
   bufferDirectory: env.CAST_BUFFER_DIR,
   episodesAhead,
-  loadSpeed: Number(env.CAST_LOAD_SPEED ?? 2),
-  comfortable: { from: Number(env.CAST_COMFORTABLE_FROM ?? 300), under: Number(env.CAST_COMFORTABLE_UNDER ?? 120) },
+  loadSpeed,
+  comfortable,
 });
 const scrambledPlaylists = new ScrambledPlaylists();
 players.onCastSettled = (stillOfUse) => scrambledPlaylists.forgetAllBut(stillOfUse);
@@ -225,7 +226,7 @@ const answers = new SlowAnswers();
 
 const server = Bun.serve({
   hostname: env.CAST_HOST ?? "127.0.0.1",
-  port: Number(env.CAST_PORT ?? 8765),
+  port,
   idleTimeout: 120,
   async fetch(req) {
     const path = new URL(req.url).pathname;
