@@ -83,16 +83,17 @@ An [opensubtitles.com](https://www.opensubtitles.com) account is optional. To us
 
 ## Settings
 
-Environment variables of the receiver:
+Environment variables of the receiver. A number left empty takes its default. The receiver does not
+start with one that is mistyped or negative, and says which.
 
 | Variable | Default | |
 | --- | --- | --- |
 | `CAST_HOST`, `CAST_PORT` | `127.0.0.1`, `8765` | Where it listens. The traffic is not encrypted. |
 | `CAST_SUB_LANG` | `en` | `en` or `fr` |
 | `CAST_LOAD_AHEAD` | `4` | How many of the next episodes are loaded ahead. `0` turns it off: they stream when reached. Above `4`, more episodes are looked for. |
-| `CAST_COMFORTABLE_FROM`, `CAST_COMFORTABLE_UNDER` | `300`, `120` | Seconds fetched ahead from which the episode on screen is comfortable, and under which it no longer is |
+| `CAST_COMFORTABLE_FROM`, `CAST_COMFORTABLE_UNDER` | `300`, `120` | Seconds fetched ahead from which the episode on screen is comfortable, and under which it no longer is. The second cannot be above the first. |
 | `CAST_LOAD_SPEED` | `2` | Seconds of video each player fetches per second, besides those played. Lower it if a site answers "HTTP error 429"; `0` removes the limit. |
-| `CAST_BUFFER_GB` | `3` | What one player may hold, in GB. There is one player per episode loaded ahead, besides the one on screen and the one just left. |
+| `CAST_BUFFER_GB` | `3` | What one player may hold, in GB, more than `0`. There is one player per episode loaded ahead, besides the one on screen and the one just left. |
 | `CAST_BUFFER_DIR` | mpv's own | The folder of the buffers, which disappear with their players |
 | `CAST_MPV_ARGS` | | Extra mpv options, separated by spaces |
 | `CAST_CONFIG_DIR` | `~/.config/streaming-cast` | The token and the account |
