@@ -225,3 +225,25 @@ test("stop ends the video, and another one can be played after it", async () => 
   expect(await play(players)).toEqual({ ok: true });
   expect((await players.status()).state).toBe("playing");
 });
+
+test("the addresses still of use are told once a cast has the screen or failed, not when another overtakes it", async () => {
+  const players = startPlayers();
+  const told: string[][] = [];
+  players.onCastSettled = (addresses) => void told.push(addresses);
+  const [second, third, next] = ["second.mkv", "third.mkv", "next.mkv"].map((name) => server.add(name, 30));
+  await play(players);
+  expect(told).toEqual([[episode.url]]);
+
+  const overtaken = play(players, second);
+  const last = play(players, third);
+  // Sent while the cast is under way.
+  players.add({ url: next!.url, resolvePage: false });
+  expect((await overtaken).ok).toBe(false);
+  // The first video may still be on screen.
+  expect(told.length).toBe(1);
+  expect(await last).toEqual({ ok: true });
+  expect(told.slice(1)).toEqual([[third!.url, next!.url]]);
+
+  expect((await play(players, { ...episode, url: `${episode.url}.missing` })).ok).toBe(false);
+  expect(told.slice(2)).toEqual([[]]);
+});

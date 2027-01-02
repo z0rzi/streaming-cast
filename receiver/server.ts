@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { SlowAnswers } from "./answers.ts";
 import { episodeFromUrl, identify, label, nextEpisodeUrls, type PageInfo } from "./identify.ts";
 import type { PlayRequest } from "./player.ts";
 import { Players } from "./players.ts";
@@ -47,6 +48,7 @@ const players = new Players(env.XDG_RUNTIME_DIR ?? tmpdir(), {
   comfortable: { from: Number(env.CAST_COMFORTABLE_FROM ?? 300), under: Number(env.CAST_COMFORTABLE_UNDER ?? 120) },
 });
 const scrambledPlaylists = new ScrambledPlaylists();
+players.onCastSettled = (stillOfUse) => scrambledPlaylists.forgetAllBut(stillOfUse);
 const subtitleDir = mkdtempSync(join(tmpdir(), "streaming-cast-"));
 const subtitles = new Subtitles(players, {
   language,
@@ -211,20 +213,7 @@ const routes: Record<string, (body: any) => unknown> = {
   "/stop": async () => ((queue = null), await players.stop(), { ok: true }),
 };
 
-// The browser stops an extension that waits over 30 s for an answer, so a slow one is fetched in several calls.
-const ANSWER_WITHIN = 20_000;
-const slow = new Map<string, Promise<unknown>>();
-
-async function answer(work: Promise<unknown>, id: string = crypto.randomUUID()): Promise<unknown> {
-  const pending = Symbol();
-  const result = await Promise.race([work, Bun.sleep(ANSWER_WITHIN).then(() => pending)]);
-  if (result !== pending) {
-    slow.delete(id);
-    return result;
-  }
-  slow.set(id, work);
-  return { pending: id };
-}
+const answers = new SlowAnswers();
 
 const server = Bun.serve({
   hostname: env.CAST_HOST ?? "127.0.0.1",
@@ -236,13 +225,12 @@ const server = Bun.serve({
       return Response.json({ ok: false, error: "Wrong token" }, { status: 401 });
     }
     const body = await req.json().catch(() => ({}));
-    const waiting = path === "/result" ? slow.get(body.id) : undefined;
+    const waiting = path === "/result" ? answers.fetch(body.id) : undefined;
     const handler = req.method === "POST" ? routes[path] : undefined;
     if (!handler && !waiting) return Response.json({ ok: false, error: "Not found" }, { status: 404 });
     try {
-      return Response.json(await (waiting ? answer(waiting, body.id) : answer(Promise.resolve(handler!(body)))));
+      return Response.json(await (waiting ?? answers.of(Promise.resolve(handler!(body)))));
     } catch (e) {
-      slow.delete(body.id);
       console.error(e);
       return Response.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, { status: 500 });
     }
