@@ -266,15 +266,12 @@ async function cast(tab) {
   return result;
 }
 
-// The video cast loads first.
-const START_AFTER = 10_000;
 const LOOK_FOR = 40_000;
 const READ_FOR = 5000;
 let run = 0;
 
 /** Opens the next episodes one by one, out of sight, and sends their streams to the receiver's list. */
 async function queueEpisodes(tab, { id, minimum, next }, current) {
-  await new Promise((resolve) => setTimeout(resolve, START_AFTER));
   while (next.length && current === run) {
     const [wanted, ...others] = next;
     const found = await openEpisode(tab, wanted, minimum, () => current === run);

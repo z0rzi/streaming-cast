@@ -58,7 +58,7 @@ The volume, mute, speed, audio language and subtitles carry to the next episode.
 and the quality picked with `_` do not.
 
 To find them, the extension opens each page in a muted background tab, for up to 40 seconds, then
-closes it, starting ten seconds after the cast. The browser says that the extension is debugging it
+closes it, starting as soon as the cast plays. The browser says that the extension is debugging it
 meanwhile: it loads no video in a hidden tab otherwise. An episode is left out, and the list usually
 ends there, when its page waits for a click, or shows only an ad, or when it plays from another source
 than the video cast: another format, or no audio language in common. A site that lets you pick a
