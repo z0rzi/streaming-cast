@@ -225,6 +225,7 @@ async function cast(tab) {
 // The video cast loads first.
 const START_AFTER = 10_000;
 const LOOK_FOR = 40_000;
+const READ_FOR = 5000;
 let run = 0;
 
 /** Opens the next episodes one by one, out of sight, and sends their streams to the receiver's list. */
@@ -261,7 +262,10 @@ async function openEpisode(from, url, minimum, wantedStill) {
     if (!wantedStill() || !state.candidates.length) return null;
     // A short video is an ad: it says nothing of the episode, whose stream may be there already.
     const shown = video?.duration >= minimum ? video : null;
-    return describe(await chrome.tabs.get(id), state, shown);
+    const described = describe(await chrome.tabs.get(id), state, shown);
+    // The tab closes on return, which ends the reading: wait for it, but not for a page that hangs.
+    await Promise.race([described, new Promise((resolve) => setTimeout(resolve, READ_FOR))]);
+    return described;
   } catch {
     return null; // The tab was closed.
   } finally {
