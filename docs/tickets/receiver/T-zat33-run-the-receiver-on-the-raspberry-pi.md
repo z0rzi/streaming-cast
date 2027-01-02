@@ -48,8 +48,8 @@ A pretend 1080p screen is forced in `/boot/firmware/cmdline.txt`
 - Sound over HDMI does not open with nothing plugged in.
 
 Known before: the sites tried on the computer needed no relay, the receiver fetched the streams by
-itself. yt-dlp is asked for H.264 up to 1080p (`--ytdl-format` in `receiver/player.ts`), chosen for
-a Pi 4's hardware decoder.
+itself. yt-dlp is asked for H.264 up to 1080p (`--ytdl-format` in `receiver/player.ts`), which
+the Pi 5 plays in software, as tried above.
 
 Still needs the projector: sound over HDMI, matching the film's frame rate (the pretend screen runs
 at 60 Hz), and how long the projector stays black when one player hands the screen to another.
@@ -66,6 +66,6 @@ Settled: what is under "Decided by the owner on 2027-01-01".
 - How it starts at boot and restarts after a crash: *fine for grilling*
 - How yt-dlp is kept up to date inside it: *fine for grilling*
 - The receiver must listen on the network (`CAST_HOST`), where its traffic, token included, is plain HTTP: anyone able to listen on the home network could control the player: *fine for grilling*
-- What changes in the code and the docs that assume a Pi 4, such as the formats asked of yt-dlp: *fine for grilling*
+- What changes in the code and the docs that assumed a Pi 4 (both now say Pi 5), such as the formats asked of yt-dlp: *fine for grilling*
 - How the code gets onto the Pi and is updated there: *fine for grilling*
 - How much memory the receiver may take beside the other containers, and whether by smaller settings for the Pi or one budget shared by the players: *fine for grilling*

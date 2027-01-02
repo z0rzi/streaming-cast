@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Streaming Cast",
   "version": "0.1.0",
-  "description": "Send the video in the current tab to the projector.",
+  "description": "Cast the video in the current tab to the receiver.",
   "permissions": ["webRequest", "storage", "scripting", "tabs", "debugger"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },

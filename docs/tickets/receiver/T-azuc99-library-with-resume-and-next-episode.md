@@ -22,14 +22,15 @@ It can start with the pages yt-dlp reads by itself. The others need T-afol39. Th
 (T-tari82) is where the list and the "next" button would be used.
 
 2026-12-31: part of "next episode" is built. Casting an episode whose address holds its season and
-number adds the next four to mpv's playlist, found by the extension in the owner's browser
-(`queueEpisodes` in `extension/background.js`, `nextEpisodeUrls` in `receiver/identify.ts`). There,
+number also lines up the next four, found by the extension in the owner's browser
+(`queueEpisodes` in `extension/background.js`, `nextEpisodeUrls` in `receiver/identify.ts`), and
 the next one starts by itself at the end. Not yet tried on a real site. What is left here is going
 on with the computer off, from the library.
 
 2027-01-01: T-afol39 is rejected, as the Pi gets no browser (T-zat33). With the computer off, the
-next episode is then limited to the pages yt-dlp reads by itself. T-ipat60 replaces mpv's playlist
-by a list kept in the receiver, with the next episodes loaded ahead.
+next episode is then limited to the pages yt-dlp reads by itself. T-ipat60 is built:
+the next episodes are in a list kept in the receiver, and hidden players load them ahead
+(`receiver/players.ts`).
 
 ## Open decisions
 

@@ -1,3 +1,4 @@
-node_modules/
+node_modules
+/mpv-shot*
 captures/
 .venv/

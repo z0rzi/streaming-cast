@@ -97,6 +97,7 @@ Environment variables of the receiver:
 | `CAST_MPV_ARGS` | | Extra mpv options, separated by spaces |
 | `CAST_CONFIG_DIR` | `~/.config/streaming-cast` | The token and the account |
 | `CAST_CAPTURE_DIR` | `captures/` | See below |
+| `CAST_PYTHON` | `.venv/bin/python` | The Python that runs the subtitle search |
 
 ## When a site does not work
 

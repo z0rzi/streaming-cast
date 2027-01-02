@@ -171,6 +171,8 @@ const MPV_ARGS = [
   "--cache-on-disk=yes",
   `--cache-pause-wait=${WAIT_AFTER_STALL}`,
   "--cache-pause-initial=no",
+  // The status line would fill the receiver's output, with a line per frame.
+  "--msg-level=statusline=no",
 ];
 
 /**
@@ -554,9 +556,6 @@ export class Player {
   }
   async seek(seconds: number) {
     if (this.socket) await this.command("seek", seconds, "relative+exact");
-  }
-  async stop() {
-    if (this.socket) await this.command("stop");
   }
 
   /** Goes to the stream's next quality, and never to "no video". */
