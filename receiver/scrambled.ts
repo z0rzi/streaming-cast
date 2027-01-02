@@ -69,18 +69,25 @@ function rewriteAddresses(text: string, rewrite: (address: string, isPlaylist: b
     .join("\n");
 }
 
-/** Hands the HLS playlists of such hosts to mpv, with the addresses their own player would ask for. */
+/** Puts `mirror` in front of the full addresses of a DASH playlist. The others are relative to these, or to the playlist's. */
+const mirrorAddresses = (text: string, mirror: string) =>
+  text.replace(
+    /(<BaseURL\b[^>]*>\s*|\s(?:media|initialization|sourceURL)=")(https?):\/\//g,
+    (_, start, scheme) => `${start}${mirror}${scheme}/`,
+  );
+
+/** Hands the playlists of such hosts to mpv, with the addresses their own player would ask for. */
 export class ScrambledPlaylists {
   private streams = new Map<string, Record<string, string>>(); // id -> headers
   private server: ReturnType<typeof Bun.serve> | null = null;
 
   /** The address to give mpv for the playlist. Works until a `forgetAllBut` that leaves it out. */
-  addressOf({ url, headers }: RemoteFile): string {
+  addressOf({ url, headers }: RemoteFile, format: "hls" | "dash" = "hls"): string {
     // For mpv alone, on this computer.
     this.server ??= Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 60, fetch: (req) => this.answer(req) });
     const id = crypto.randomUUID();
     this.streams.set(id, headers);
-    return this.local(id, url);
+    return format === "dash" ? this.mirror(id) + unscramble(url).replace("://", "/") : this.local(id, url);
   }
 
   /** Forgets every playlist but those of these addresses, which may also be others than its own. */
@@ -96,17 +103,32 @@ export class ScrambledPlaylists {
     return `${this.server!.url}${id}/index.m3u8?of=${encodeURIComponent(playlist)}`;
   }
 
+  /**
+   * What precedes the addresses of a DASH stream, whose "://" becomes "/". mpv makes the address of each
+   * segment from a pattern, so they can only be scrambled once asked for.
+   */
+  private mirror(id: string) {
+    return `${this.server!.url}${id}/mirror/`;
+  }
+
   private async answer(req: Request): Promise<Response> {
-    const { pathname, searchParams } = new URL(req.url);
+    const { pathname, search, searchParams } = new URL(req.url);
     const id = pathname.split("/")[1]!;
     const headers = this.streams.get(id);
-    const playlist = searchParams.get("of");
+    const [, scheme, rest] = pathname.match(/^\/[^/]+\/mirror\/(https?)\/(.+)$/) ?? [];
+    const mirrored = scheme && `${scheme}://${rest}${search}`;
+    if (headers && mirrored && !pathname.endsWith(".mpd")) return Response.redirect(scramble(mirrored));
+    const playlist = mirrored ?? searchParams.get("of");
     if (!headers || !playlist) return new Response(null, { status: 404 });
     try {
       const res = await fetch(scramble(playlist), { headers, signal: AbortSignal.timeout(15_000) });
       if (!res.ok) {
         const wait = res.headers.get("retry-after");
         return new Response(null, { status: res.status, headers: wait ? { "Retry-After": wait } : {} });
+      }
+      if (mirrored) {
+        const text = mirrorAddresses(await res.text(), this.mirror(id));
+        return new Response(text, { headers: { "Content-Type": "application/dash+xml" } });
       }
       const base = baseOf(playlist, res.url);
       const text = rewriteAddresses(await res.text(), (address, isPlaylist) => {

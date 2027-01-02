@@ -95,7 +95,8 @@ const useSubtitlesOf = (req: CastRequest) => (look?: boolean) => {
 /** The address mpv has to open to play a stream. */
 function addressToPlay(stream: Probe, headers: Record<string, string>): string {
   const { url } = stream;
-  return isHls(stream) && isScrambled(url) ? scrambledPlaylists.addressOf({ url, headers }) : url;
+  if (!isScrambled(url) || !(isHls(stream) || stream.kind === "dash")) return url;
+  return scrambledPlaylists.addressOf({ url, headers }, isHls(stream) ? "hls" : "dash");
 }
 
 /** Tries the streams a tab loaded. The one on screen, if any, comes with what makes the request to play it, once it is accepted. */

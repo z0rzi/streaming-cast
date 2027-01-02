@@ -353,8 +353,11 @@ test("a page that opens another video than the one on screen is refused, and not
   await post("/stop");
 });
 
-test("a host that wants scrambled addresses is never asked for a plain one", async () => {
-  site.add("film.m3u8", 12);
+test.each([
+  ["master.m3u8", "film.m3u8", "master"],
+  ["film.mpd", "film.mpd", "dash"],
+])("a host that wants scrambled addresses is never asked for a plain one: %s", async (playlist, made, via) => {
+  site.add(made, 12);
   const plain: string[] = [];
   let segments = 0;
   const host = Bun.serve({
@@ -367,14 +370,14 @@ test("a host that wants scrambled addresses is never asked for a plain one", asy
       }
       const { pathname } = new URL(unscramble(req.url));
       if (pathname === "/master.m3u8") return new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=300000\nfilm.m3u8\n");
-      if (pathname.endsWith(".ts")) segments++;
+      if (/\.(ts|webm)$/.test(pathname)) segments++;
       return new Response(Bun.file(join(site.directory, pathname)));
     },
   });
   try {
-    const url = scramble(`${host.url}master.m3u8`);
+    const url = scramble(`${host.url}${playlist}`);
     const film = { pageUrl: "https://films.example/metropolis", title: "Metropolis", duration: 12, candidates: [{ url, headers: {} }] };
-    expect(await post("/cast", film)).toMatchObject({ ok: true, via: "master", url });
+    expect(await post("/cast", film)).toMatchObject({ ok: true, via, url });
     await until("the film to play", async () => {
       const { state, position } = await post("/status");
       return state === "playing" && position > 0.2;

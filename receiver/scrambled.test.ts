@@ -60,6 +60,8 @@ const host = Bun.serve({
     if (pathname === "/cdn/master.m3u8") return new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n");
     if (pathname === "/odd/master.m3u8")
       return new Response(`#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n${scramble(`${host.url}a/720/index.m3u8`)}\n#EXT-X-STREAM-INF:BANDWIDTH=2\nvariant?id=2\n`);
+    if (pathname === "/dash/film.mpd")
+      return new Response(`<MPD><BaseURL>${host.url}cdn/</BaseURL><SegmentTemplate initialization="init.webm?t=1&amp;h=2" media="${host.url}v/$Number$.webm?t=1"/></MPD>`);
     if (pathname === "/busy/master.m3u8") return new Response(null, { status: 429, headers: { "retry-after": "3471" } });
     return new Response(null, { status: 410 });
   },
@@ -116,4 +118,26 @@ test("after a redirect to a plain address, the probe and mpv still ask for scram
   expect(variant).toStartWith("/x-en-x/");
   const text = await (await fetch(playlists.addressOf({ url, headers: {} }))).text();
   expect(new URL(text.trim().split("\n").at(-1)!).searchParams.get("of")).toBe(`${host.url}cdn/v.m3u8`);
+});
+
+test("the files of a DASH playlist are asked for at scrambled addresses", async () => {
+  const address = playlists.addressOf({ url: scramble(`${host.url}dash/film.mpd?t=1`), headers: {} }, "dash");
+  const text = await (await fetch(address)).text();
+  const [, base] = text.match(/<BaseURL>([^<]+)</)!;
+  const [, media] = text.match(/media="([^"]+)"/)!;
+  expect(text).toContain('initialization="init.webm?t=1&amp;h=2"');
+
+  const target = async (url: string) => (await fetch(url, { redirect: "manual" })).headers.get("location")!;
+  for (const [asked, path] of [
+    [new URL("init.webm?t=1&h=2", base).href, "cdn/init.webm?t=1&h=2"],
+    [media!.replace("$Number$", "7"), "v/7.webm?t=1"],
+    [new URL("1.webm?t=1", address).href, "dash/1.webm?t=1"],
+  ] as const) {
+    const location = await target(asked);
+    expect(isScrambled(location)).toBe(true);
+    expect(unscramble(location)).toBe(`${host.url}${path}`);
+  }
+
+  playlists.forgetAllBut([]);
+  expect((await fetch(new URL("1.webm", address), { redirect: "manual" })).status).toBe(404);
 });

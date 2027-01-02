@@ -35,6 +35,10 @@ function makeEpisode(path: string, seconds: number, options: EpisodeOptions) {
   // As many sites serve it: it starts at 1024/48000 s, which mpv tells rounded down, as 0.021333.
   if (path.endsWith(".mp4")) sound.splice(0, Infinity, "-ac", "1", "-c:a", "aac", "-output_ts_offset", "0.0213334", "-movflags", "+faststart");
   if (path.endsWith(".m3u8")) sound.splice(0, Infinity, "-c:a", "aac", "-hls_time", "4", "-hls_playlist_type", "vod");
+  if (path.endsWith(".mpd")) {
+    const names = ["-init_seg_name", "init-$RepresentationID$.webm", "-media_seg_name", "$RepresentationID$-$Number$.webm"];
+    sound.splice(0, Infinity, "-c:a", "aac", "-seg_duration", "4", ...names);
+  }
   const made = Bun.spawnSync([
     "ffmpeg", "-v", "error",
     "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25",
