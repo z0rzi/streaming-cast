@@ -338,7 +338,19 @@ export class Players {
     if (then === "close") this.stop().catch(console.error);
     else if (then === "say there is no next") this.refuse("There is no next episode");
     else if (then === "say there is no previous") this.refuse("There is no previous episode");
-    else if ("swapTo" in then) this.swapping = this.swap(this.list, then.swapTo, then.kept).catch(console.error);
+    else if ("swapTo" in then) {
+      const { list } = this;
+      const swap = this.swap(list, then.swapTo, then.kept);
+      this.swapping = swap.catch((e) => this.abandon(list, e)).catch(console.error);
+    }
+  }
+
+  /** Stops a list whose swap failed in a way not foreseen: the moves after it would wait for ever. */
+  private async abandon(list: List, why: unknown) {
+    console.error("swap:", why);
+    if (this.list !== list) return;
+    this.answerAll(list, { ok: false, error: `The swap failed: ${why instanceof Error ? why.message : why}` });
+    await this.stop();
   }
 
   private refuse(why: string) {
@@ -363,7 +375,12 @@ export class Players {
     const hidden = await left.hide().then(() => left.holdLoading()).then(() => true, () => false);
     if (this.list !== list || (!hidden && (await this.endedByOwner(list, left)))) return;
     if (hidden) this.kept = left;
-    else this.happened("kept closed");
+    else {
+      this.happened("kept closed");
+      // It may hang while it still holds the screen.
+      await this.close(left);
+      if (this.list !== list) return;
+    }
     const loadedAhead = target ? undefined : list.hidden.get(place);
     list.hidden.delete(place);
     const player = (this.onScreen = target ?? loadedAhead?.player ?? this.newPlayer());
@@ -380,7 +397,7 @@ export class Players {
     this.showName(list);
     const lookForSubtitles = await player.lacksSubtitles().catch(() => null);
     if (this.list !== list) return;
-    // It answers as long as mpv runs.
+    // It answers as long as mpv runs and does not hang.
     if (lookForSubtitles === null) return this.goBack(list, `Could not play the ${which} episode: mpv was closed`, hadPicture);
     episode.onShown?.(lookForSubtitles);
     this.prepare(list);
