@@ -99,7 +99,10 @@ export class ScrambledPlaylists {
     if (!headers || !playlist) return new Response(null, { status: 404 });
     try {
       const res = await fetch(scramble(playlist), { headers, signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) return new Response(null, { status: res.status });
+      if (!res.ok) {
+        const wait = res.headers.get("retry-after");
+        return new Response(null, { status: res.status, headers: wait ? { "Retry-After": wait } : {} });
+      }
       const base = baseOf(playlist, res.url);
       const text = rewriteAddresses(await res.text(), (address, isPlaylist) => {
         const url = new URL(address, base).href;

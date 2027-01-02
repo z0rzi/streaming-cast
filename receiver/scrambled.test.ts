@@ -60,6 +60,7 @@ const host = Bun.serve({
     if (pathname === "/cdn/master.m3u8") return new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n");
     if (pathname === "/odd/master.m3u8")
       return new Response(`#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n${scramble(`${host.url}a/720/index.m3u8`)}\n#EXT-X-STREAM-INF:BANDWIDTH=2\nvariant?id=2\n`);
+    if (pathname === "/busy/master.m3u8") return new Response(null, { status: 429, headers: { "retry-after": "3471" } });
     return new Response(null, { status: 410 });
   },
 });
@@ -86,6 +87,15 @@ test("mpv gets playlists whose files have the addresses the host expects", async
   expect((await fetch(sound!)).status).toBe(410);
   expect(asked.every(({ path, referer }) => path.startsWith("/x-en-x/") && referer === headers.Referer)).toBe(true);
   expect((await fetch(new URL("/other/index.m3u8?of=x", address))).status).toBe(404);
+});
+
+test("the wait a host asks for reaches mpv, and none is made up", async () => {
+  const refusal = async (path: string) => {
+    const { status, headers } = await fetch(playlists.addressOf({ url: scramble(`${host.url}${path}`), headers: {} }));
+    return { status, wait: headers.get("retry-after") };
+  };
+  expect(await refusal("busy/master.m3u8")).toEqual({ status: 429, wait: "3471" });
+  expect(await refusal("gone/master.m3u8")).toEqual({ status: 410, wait: null });
 });
 
 test("the playlists of a master go through the receiver, however their addresses are written", async () => {
