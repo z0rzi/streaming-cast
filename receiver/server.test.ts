@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { askMpv, dialogue, EpisodeServer, mpvRunning, until } from "./episodes.fixture.ts";
+import { askMpv, askPlaying, dialogue, EpisodeServer, mpvRunning, playing, until } from "./episodes.fixture.ts";
 import { isScrambled, scramble, unscramble } from "./scrambled.ts";
 
 setDefaultTimeout(60_000);
@@ -72,25 +72,13 @@ const seen = (n: number, { url } = streams[n - 1]!) => ({
   duration: 30,
   candidates: [{ url, headers: {} }],
 });
-const playing = (n: number) =>
-  until(`episode ${n} to play`, async () => {
-    const { state, title, position } = await post("/status");
-    return state === "playing" && title === `Metropolis S01E0${n}` && position > 0.2;
-  });
+/** The players, as the receiver tells of them. */
+const players = { status: () => post("/status") };
 /** The frames that had `text` on the picture, by their position in seconds. */
 const framesWith = (text: string) =>
   [...output.matchAll(/([^]*?)^at:([\d.]+)$/gm)].filter(([, shown]) => shown!.includes(text)).map(([, , at]) => Number(at));
 /** Presses a key in the player on screen, the one that plays. */
-const press = (key: string) => ask("keypress", key);
-const ask = async (...command: unknown[]): Promise<any> => {
-  for (const name of readdirSync(sockets).filter((n) => n.endsWith(".sock"))) {
-    const socket = join(sockets, name);
-    // A hidden one may be starting, not paused yet, or closing.
-    const moving = await Promise.all(["pause", "time-pos"].map((p) => askMpv(socket, "get_property", p).catch(() => null)));
-    if (moving[0] === false && moving[1] !== null) return askMpv(socket, ...command);
-  }
-  throw new Error("No player on screen");
-};
+const press = (key: string) => askPlaying(sockets, "keypress", key);
 
 test("the episodes sent after a cast are played in order, and the controls follow", async () => {
   const { ok, queue } = await post("/cast", seen(1));
@@ -110,11 +98,11 @@ test("the episodes sent after a cast are played in order, and the controls follo
 
   for (const n of [2, 3]) expect(await send(n)).toMatchObject({ ok: true, url: streams[n - 1]!.url });
   for (const n of [1, 2]) {
-    await playing(n);
+    await playing(players, `Metropolis S01E0${n}`);
     expect((await post("/status")).guess).toBe(`Metropolis S01E0${n}`);
     await press(">");
   }
-  await playing(3);
+  await playing(players, "Metropolis S01E03");
 
   expect((await post("/status")).guess).toBe("Metropolis S01E03");
   // Nothing to fetch in this test: the search is made, and for the episode on screen.
@@ -149,7 +137,7 @@ test("a source other than the one cast is refused, and so is an episode once mpv
 
 /** The title of the subtitles showing, and how many are loaded. */
 const subtitles = async () => {
-  const tracks = ((await ask("get_property", "track-list")) as any[]).filter((t) => t.type === "sub");
+  const tracks = ((await askPlaying(sockets, "get_property", "track-list")) as any[]).filter((t) => t.type === "sub");
   return [tracks.find((t) => t.selected)?.title, tracks.length];
 };
 
@@ -176,11 +164,11 @@ test("fetched subtitles are looked for again at each episode, and never offered 
   await post("/queue", { queue: queue.id, wanted: pageOf(3), ...seen(3) });
   const asked = () => readFileSync(searches, "utf8").trim().split("\n").map((line) => JSON.parse(line).episode);
 
-  await playing(1);
+  await playing(players, "Metropolis S01E01");
   expect(await post("/subtitles")).toEqual({ ok: true, source: "from the page" });
   output = "";
   await press(">");
-  await playing(2);
+  await playing(players, "Metropolis S01E02");
   await until("the subtitles of its page", async () => (await subtitles())[0] === "from the page");
   // The search has its own message, and the name its 4 seconds all the same.
   await until("the name to go", async () => (await post("/status")).position > 5);
@@ -188,7 +176,7 @@ test("fetched subtitles are looked for again at each episode, and never offered 
   expect(named.at(-1)! - named[0]!).toBeWithin(3, 4.3);
   expect(framesWith("Subtitles: from the page\n").length).toBeGreaterThan(50);
   await press("<");
-  await playing(1);
+  await playing(players, "Metropolis S01E01");
   await Bun.sleep(300);
   expect(await subtitles()).toEqual(["from the page", 1]);
   expect(await post("/subtitles")).toEqual({ ok: true, source: "Metropolis S01E01 (online)" });
@@ -196,14 +184,14 @@ test("fetched subtitles are looked for again at each episode, and never offered 
 
   for (const n of [2, 3]) {
     await press(">");
-    await playing(n);
+    await playing(players, `Metropolis S01E0${n}`);
   }
   await until("the subtitles found online", async () => (await subtitles())[0] === "online");
   expect(asked()).toEqual([1, 3]);
   await press("<");
-  await playing(2);
+  await playing(players, "Metropolis S01E02");
   await press(">");
-  await playing(3);
+  await playing(players, "Metropolis S01E03");
   expect(await subtitles()).toEqual(["online", 1]);
   expect((await post("/subtitles")).error).toContain("No other subtitles");
   // Then it starts over, with the file it has.
@@ -219,7 +207,7 @@ test("fetched subtitles are looked for again at each episode, and never offered 
 async function brokenSearch(script: string, beforeStop?: () => Promise<void>) {
   writeFileSync(python, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
   await post("/cast", seen(1));
-  await playing(1);
+  await playing(players, "Metropolis S01E01");
   output = errors = "";
   const { ok, error } = await post("/subtitles");
   expect(ok).toBe(false);
@@ -274,7 +262,7 @@ test("the picture shows the episode's name and place for 4 seconds at each start
   expect(await post("/next")).toEqual({ ok: false, error: "Nothing is playing" });
   output = "";
   const { queue } = await post("/cast", seen(1));
-  await playing(1);
+  await playing(players, "Metropolis S01E01");
   // No other episode is known yet.
   const alone = await post("/status");
   expect(alone.title).toBe("Metropolis S01E01");

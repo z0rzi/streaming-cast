@@ -1,28 +1,21 @@
 import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { EpisodeServer, settled, until } from "./episodes.fixture.ts";
+import { EpisodeServer, NO_OUTPUT, playerOptions, settled, until } from "./episodes.fixture.ts";
 import { Player } from "./player.ts";
 import { Players } from "./players.ts";
 
 setDefaultTimeout(60_000);
 
 const MB = 1_000_000;
-const NO_OUTPUT = ["--no-config", "--really-quiet", "--vo=null", "--ao=null"];
 
 const server = new EpisodeServer();
 const episode = server.add("episode.mkv", 200);
 const opened: (() => Promise<unknown>)[] = [];
 let sockets = 0;
 
-const options = (extraArgs = NO_OUTPUT, bufferBytes = 3 * 1024 ** 3) => ({
-  ytdlSubtitles: "en",
-  extraArgs,
-  bufferBytes,
-  bufferDirectory: server.directory,
-  episodesAhead: 0,
-  comfortable: { from: 300, under: 120 },
-});
+const options = (extraArgs = NO_OUTPUT, bufferBytes = 3 * 1024 ** 3) =>
+  playerOptions(server.directory, { extraArgs, bufferBytes });
 const socketPath = () => join(server.directory, `mpv-${++sockets}.sock`);
 function start(hidden: boolean, settings = options()) {
   const player = new Player(socketPath(), { ...settings, hidden });

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
-import { askMpv, EpisodeServer, until } from "./episodes.fixture.ts";
+import { askMpv, EpisodeServer, playerOptions, until } from "./episodes.fixture.ts";
 import { Player } from "./player.ts";
 
 setDefaultTimeout(40_000);
@@ -13,13 +13,7 @@ const socket = join(server.directory, "player.sock");
 let player: Player;
 
 function start({ url = episode.url, ...options }: { hidden?: boolean; loadSpeed?: number; url?: string } = {}) {
-  player = new Player(socket, {
-    ytdlSubtitles: "en",
-    extraArgs: ["--no-config", "--really-quiet", "--vo=null", "--ao=null"],
-    bufferBytes: 1024 ** 3,
-    bufferDirectory: server.directory,
-    ...options,
-  });
+  player = new Player(socket, { ...playerOptions(server.directory), ...options });
   return player.play({ url, resolvePage: false, segmented: true });
 }
 const segments = () => server.requests.filter((r) => r.path.endsWith(".ts"));

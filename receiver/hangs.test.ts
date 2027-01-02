@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { askMpv, EpisodeServer, mpvRunning, until } from "./episodes.fixture.ts";
+import { askMpv, EpisodeServer, mpvRunning, NO_OUTPUT, playerOptions, playing, until } from "./episodes.fixture.ts";
 import { Players } from "./players.ts";
 
 setDefaultTimeout(60_000);
@@ -16,14 +16,7 @@ const running = () => mpvRunning(server.directory);
 let players: Players;
 /** Casts the first episode. */
 async function cast(...extraArgs: string[]) {
-  players = new Players(server.directory, {
-    ytdlSubtitles: "en",
-    extraArgs: ["--no-config", "--really-quiet", "--vo=null", "--ao=null", ...extraArgs],
-    bufferBytes: 1024 ** 3,
-    bufferDirectory: server.directory,
-    episodesAhead: 0,
-    comfortable: { from: 300, under: 120 },
-  });
+  players = new Players(server.directory, playerOptions(server.directory, { extraArgs: [...NO_OUTPUT, ...extraArgs] }));
   expect(await players.play(requestOf(1))).toEqual({ ok: true });
 }
 /** Hangs the only mpv there is, as far as the receiver can tell. */
@@ -38,12 +31,6 @@ const secondsFor = async (work: Promise<unknown>) => {
   await work;
   return (Date.now() - from) / 1000;
 };
-const playing = (title: string) =>
-  until(`${title} to play`, async () => {
-    const status = await players.status();
-    return status.state === "playing" && status.title === title && Number(status.position) > 0.2;
-  });
-
 /** Presses a key in the window of the player started last. */
 const press = (key: string) => {
   const last = readdirSync(server.directory).filter((name) => name.endsWith(".sock")).sort().at(-1)!;
@@ -65,7 +52,7 @@ test("stop ends an mpv that hangs, and a new cast plays after it", async () => {
   expect(await secondsFor(players.stop())).toBeLessThan(5);
   expect(running()).toEqual([]);
   expect(await players.play(requestOf(2))).toEqual({ ok: true });
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
 });
 
 test("a cast sent to an mpv that hangs is refused, and the next one plays", async () => {
@@ -76,7 +63,7 @@ test("a cast sent to an mpv that hangs is refused, and the next one plays", asyn
   expect(await refused).toEqual({ ok: false, error: "mpv show-text: no answer in 15 s" });
   expect(running()).toEqual([]);
   expect(await players.play(requestOf(2))).toEqual({ ok: true });
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
 });
 
 test("an mpv that hung for a while is listened to again once it answers", async () => {
@@ -86,7 +73,7 @@ test("an mpv that hung for a while is listened to again once it answers", async 
   // At once, as it still hangs.
   await expect(players.togglePause()).rejects.toThrow("no answer in 15 s");
   process.kill(pid, "SIGCONT");
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   await players.togglePause();
   expect((await players.status()).state).toBe("paused");
 });
@@ -98,7 +85,7 @@ test("the next episode takes the place of an mpv that hangs", async () => {
   const moved = players.move("next");
   expect(await secondsFor(moved)).toBeLessThan(25);
   expect(await moved).toEqual({ ok: true });
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
   expect(running()).not.toContain(frozen);
 });
 
@@ -114,7 +101,7 @@ test("a swap that fails in an unforeseen way stops the list, and a new cast play
   expect(await players.status()).toEqual({ state: "idle" });
   expect(await players.move("next")).toEqual({ ok: false, error: "Nothing is playing" });
   expect(await players.play(requestOf(1))).toEqual({ ok: true });
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
 });
 
 test("an mpv that hangs after its owner quits is ended", async () => {

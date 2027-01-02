@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { EpisodeServer } from "./episodes.fixture.ts";
+import { EpisodeServer, playerOptions } from "./episodes.fixture.ts";
 import { subtitleLanguage } from "./languages.ts";
 import { Players } from "./players.ts";
 import { isDialogue, Subtitles } from "./subtitles.ts";
@@ -29,14 +29,7 @@ test("an unsupported language is refused", () => expect(() => subtitleLanguage("
 describe("the video's own subtitles", () => {
   const server = new EpisodeServer();
   const { url } = server.add("film.mkv", 30, { subtitles: ["eng", "spa", "fre"] });
-  const players = new Players(server.directory, {
-    ytdlSubtitles: "fr",
-    extraArgs: ["--no-config", "--really-quiet", "--vo=null", "--ao=null"],
-    bufferBytes: 1024 ** 3,
-    bufferDirectory: server.directory,
-    episodesAhead: 0,
-    comfortable: { from: 300, under: 120 },
-  });
+  const players = new Players(server.directory, playerOptions(server.directory, { ytdlSubtitles: "fr" }));
   afterAll(async () => {
     await players.stop();
     server.close();

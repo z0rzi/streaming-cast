@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { askMpv, EpisodeServer, mpvRunning, settled, until } from "./episodes.fixture.ts";
+import { askMpv, EpisodeServer, mpvRunning, playerOptions, playing, settled, until } from "./episodes.fixture.ts";
 import { Players } from "./players.ts";
 
 setDefaultTimeout(60_000);
@@ -45,15 +45,11 @@ writeFileSync(
 let players: Players;
 function startPlayers() {
   rmSync(takes, { force: true });
-  players = new Players(sockets, {
-    ytdlSubtitles: "en",
+  players = new Players(sockets, playerOptions(server.directory, {
     extraArgs: ["--no-config", "--really-quiet", "--vo=image", `--vo-image-outdir=${pictures}`, "--ao=null", `--script=${screen}`],
-    bufferBytes: 1024 ** 3,
-    bufferDirectory: server.directory,
     // Each episode streams when reached: hidden.test.ts has those loaded ahead.
     episodesAhead: 0,
-    comfortable: { from: 300, under: 120 },
-  });
+  }));
 }
 const requestOf = (n: number, more = {}) => ({ url: episodes[n - 1]!.url, title: `Episode ${n}`, resolvePage: false, ...more });
 /** Casts the first episode, and adds as many as asked after it. */
@@ -90,11 +86,6 @@ const press = async (...keys: string[]) => {
   const socket = await onScreen();
   await Promise.all(keys.map((key) => askMpv(socket, "keypress", key)));
 };
-const playing = (title: string) =>
-  until(`${title} to play`, async () => {
-    const status = await players.status();
-    return status.state === "playing" && status.title === title && Number(status.position) > 0.2;
-  });
 const nothingLeft = async () => {
   await until("no mpv", () => !mpvRunning(server.directory).length);
   expect(await players.status()).toEqual({ state: "idle" });
@@ -113,10 +104,10 @@ afterAll(() => server.close());
 
 test("next swaps to the episode after, from its beginning, once the screen is released", async () => {
   await cast(2, 12);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   expect(await ask("get_property", "playlist-count")).toBe(1);
   await press(">");
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
   expect(Number((await players.status()).position)).toBeLessThan(5);
   expect(await ask("get_property", "playlist-count")).toBe(1);
   expect(readFileSync(takes, "utf8")).toBe("0\n0\n");
@@ -124,7 +115,7 @@ test("next swaps to the episode after, from its beginning, once the screen is re
 
 test("an episode that ends is followed by the next, and the last one closes the screen", async () => {
   await cast(1, 28);
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
   await players.seek(28);
   await nothingLeft();
   expect(readFileSync(takes, "utf8")).toBe("0\n0\n");
@@ -133,7 +124,7 @@ test("an episode that ends is followed by the next, and the last one closes the 
 test("next on the last episode says so and changes nothing", async () => {
   await cast(1);
   await press(">");
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
   await players.seek(10);
   const pid = await ask("get_property", "pid");
   const shown = noteMessages();
@@ -148,9 +139,9 @@ test("next on the last episode says so and changes nothing", async () => {
 
 test("next pressed twice ends two episodes further", async () => {
   await cast(2);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   await press(">", ">");
-  await playing("Episode 3");
+  await playing(players, "Episode 3");
   expect(readFileSync(takes, "utf8")).toMatch(/^(0\n){2,3}$/);
 });
 
@@ -159,9 +150,9 @@ test("after two swaps, the controls and the keys act on the player on screen", a
   let subtitleKeys = 0;
   players.onSubtitleKey = () => subtitleKeys++;
   await press(">");
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
   await press(">");
-  await playing("Episode 3");
+  await playing(players, "Episode 3");
 
   await players.togglePause();
   expect((await players.status()).state).toBe("paused");
@@ -179,10 +170,10 @@ test("after two swaps, the controls and the keys act on the player on screen", a
 test("a new cast plays alone, with a list of its own", async () => {
   await cast(2);
   await press(">");
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
   // yt-dlp is told to read the page: what the episodes needed is not kept.
   expect(await players.play(requestOf(3, { resolvePage: true, title: "A page" }))).toEqual({ ok: true });
-  await playing("A page");
+  await playing(players, "A page");
   expect(await ask("get_property", "ytdl")).toBe(true);
   expect(mpvRunning(server.directory).length).toBe(1);
   await players.seek(28);
@@ -194,13 +185,13 @@ test("mpv closed by hand empties the list, and another cast can follow", async (
   await press("q").catch(() => {});
   await nothingLeft();
   expect(await players.play(requestOf(2))).toEqual({ ok: true });
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
 });
 
 /** Asks for the next episode, which does not open. Returns the sockets of the player that leaves and of the one that arrives. */
 async function hangingSwap() {
   await cast(2, 12);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   const leaving = await onScreen();
   server.rates.set(episodes[1]!.path, 0);
   const answers = Promise.all([players.move("next"), players.move("next")]);
@@ -230,14 +221,14 @@ test("a player that crashes during a swap brings back the episode before", async
   process.kill(Number(await askMpv(await arriving(), "get_property", "pid")), "SIGKILL");
   const failed = { ok: false, error: "Could not play the next episode: mpv was closed" };
   expect(await answers).toEqual([failed, failed]);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   expect(await position()).toBeGreaterThan(11);
 });
 
 test("a control used during a swap acts on the next episode, and the one left stays paused where it was", async () => {
   for (const delay of [0, 1, 2, 4, 8, 16]) {
     await cast(1, 12);
-    await playing("Episode 1");
+    await playing(players, "Episode 1");
     const leaving = await onScreen();
     const moved = players.move("next");
     await Bun.sleep(delay);
@@ -264,7 +255,7 @@ test("a stop or a new cast during a swap wins over it", async () => {
     await press(">");
     await Bun.sleep(delay);
     expect(await players.play(requestOf(3))).toEqual({ ok: true });
-    await playing("Episode 3");
+    await playing(players, "Episode 3");
     expect(mpvRunning(server.directory).length).toBe(1);
     expect(readFileSync(takes, "utf8")).toMatch(/^(0\n)+$/);
     await players.stop();
@@ -278,12 +269,12 @@ test("previous right after a swap returns to where the episode was left, and fet
   await until("some of it played", async () => (await position()) > 7);
   const left = await position();
   await press(">");
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
   const path = episodes[0]!.path;
   const served = server.sent[path]!;
   const asked = server.requests.length;
   await press("<");
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   const back = await position();
   expect(back).toBeGreaterThan(left - 0.5);
   expect(back).toBeLessThan(left + 1.5);
@@ -295,16 +286,16 @@ test("previous right after a swap returns to where the episode was left, and fet
 test("one player at most is kept for previous, and it fetches nothing", async () => {
   server.rate = 400_000;
   await cast(2);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   await press(">");
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
   await until("a player kept", async () => (await playerSockets()).hidden.length === 1);
   const sent = () => server.sent[episodes[0]!.path]!;
   const held = await settled(sent);
   await Bun.sleep(1000);
   expect(sent()).toBe(held);
   await press(">");
-  await playing("Episode 3");
+  await playing(players, "Episode 3");
   await until("the first player to exit", () => mpvRunning(server.directory).length === 2);
   await players.stop();
   await nothingLeft();
@@ -312,28 +303,28 @@ test("one player at most is kept for previous, and it fetches nothing", async ()
 
 test("previous twice plays the earlier episode from its beginning, in a new player", async () => {
   await cast(2, 12);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   const first = await ask("get_property", "pid");
   await press(">");
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
   await press(">");
-  await playing("Episode 3");
+  await playing(players, "Episode 3");
   await press("<", "<");
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   expect(await position()).toBeLessThan(5);
   expect(await ask("get_property", "pid")).not.toBe(first);
 });
 
 test("previous still works when the player kept has died", async () => {
   await cast(1, 12);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   const first = Number(await ask("get_property", "pid"));
   await press(">");
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
   process.kill(first, "SIGKILL");
   await until("one player", () => readdirSync(sockets).length === 1);
   await press("<");
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   expect(await position()).toBeLessThan(5);
 });
 
@@ -342,13 +333,13 @@ for (const { path, url } of [episodes[0]!, ...others]) {
     startPlayers();
     expect(await players.play({ url, title: "Episode 1", resolvePage: false })).toEqual({ ok: true });
     players.add(requestOf(2));
-    await playing("Episode 1");
+    await playing(players, "Episode 1");
     await settled(() => server.requests.length);
     await players.seek(28);
-    await playing("Episode 2");
+    await playing(players, "Episode 2");
     const asked = server.requests.length;
     await press("<");
-    await playing("Episode 1");
+    await playing(players, "Episode 1");
     expect(await position()).toBeLessThan(5);
     expect(server.requests.slice(asked).filter((r) => r.path.startsWith("/s01e01"))).toEqual([]);
   });
@@ -356,7 +347,7 @@ for (const { path, url } of [episodes[0]!, ...others]) {
 
 test("previous on the episode cast says so and changes nothing", async () => {
   await cast(1, 12);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   const pid = await ask("get_property", "pid");
   const shown = noteMessages();
   await press("<");
@@ -370,13 +361,13 @@ test("previous on the episode cast says so and changes nothing", async () => {
 
 test("an episode refused when asked for brings back the one before, which says why", async () => {
   await cast(1, 12);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   server.refused.add(episodes[1]!.path);
   const shown = noteMessages();
   await press(">");
   await until("a message", () => shown.length);
   expect(shown).toEqual(["Could not play the next episode: HTTP error 403"]);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   const back = await position();
   expect(back).toBeGreaterThan(11);
   expect(back).toBeLessThan(20);
@@ -385,24 +376,24 @@ test("an episode refused when asked for brings back the one before, which says w
   // The list goes on from there.
   server.refused.clear();
   await press(">");
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
 });
 
 test("an episode that does not get the screen brings back the one before", async () => {
   await cast(0, 12);
   players.add({ ...requestOf(2), url: unshown.url });
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   const shown = noteMessages();
   await press(">");
   await until("a message", () => shown.length);
   expect(shown).toEqual(["Could not play the next episode: the screen could not be opened"]);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   expect(await position()).toBeGreaterThan(11);
 });
 
 test("an episode refused when the one before has ended closes the screen", async () => {
   await cast(1);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   server.refused.add(episodes[1]!.path);
   await players.seek(28);
   await nothingLeft();
@@ -412,10 +403,10 @@ test("an episode whose stream breaks off stays on the screen and says so, and th
   const { path, size } = episodes[1]!;
   server.expiresAt.set(path, size / 3);
   await cast(2);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   const shown = noteMessages();
   await press(">");
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
   await players.seek(6);
   await until("a message", () => shown.length, 15);
   expect(shown).toEqual(["The video stopped before its end (HTTP error 403): cast it again"]);
@@ -423,15 +414,15 @@ test("an episode whose stream breaks off stays on the screen and says so, and th
   expect(await players.status()).toMatchObject({ state: "paused", title: "Episode 2" });
   // What was fetched can still be watched.
   await players.seek(-5);
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
   await until("the second message", () => shown.length === 2, 15);
 
   await press("<");
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   await press(">");
   await until("the message of the episode returned to", () => shown.length === 3, 15);
   await press(">");
-  await playing("Episode 3");
+  await playing(players, "Episode 3");
   await press("<");
   await until("the message again", () => shown.length === 4, 15);
   await players.stop();
@@ -446,14 +437,14 @@ test("a film whose stream breaks off stays on the screen, and another cast plays
   await until("a message", () => shown.length, 15);
   expect((await players.status()).title).toBe("Episode 1");
   expect(await players.play(requestOf(2))).toEqual({ ok: true });
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
 });
 
 test("a move asked for is answered once it is done, or with why it was not", async () => {
   startPlayers();
   expect(await players.move("next")).toEqual({ ok: false, error: "Nothing is playing" });
   await cast(2);
-  await playing("Episode 1");
+  await playing(players, "Episode 1");
   // Taken one after the other.
   const answers = await Promise.all((["next", "next", "next", "previous"] as const).map((asked) => players.move(asked)));
   expect(answers).toEqual([{ ok: true }, { ok: true }, { ok: false, error: "There is no next episode" }, { ok: true }]);
@@ -463,7 +454,7 @@ test("a move asked for is answered once it is done, or with why it was not", asy
   server.refused.add(episodes[0]!.path);
   const error = "Could not play the previous episode: HTTP error 403";
   expect(await Promise.all([players.move("previous"), players.move("next")])).toEqual([{ ok: false, error }, { ok: false, error }]);
-  await playing("Episode 2");
+  await playing(players, "Episode 2");
   expect(await players.status()).toMatchObject({ place: 2 });
 });
 

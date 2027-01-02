@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { askMpv, EpisodeServer, mpvRunning, settled, until } from "./episodes.fixture.ts";
+import { askMpv, EpisodeServer, mpvRunning, playerOptions, playing, settled, until } from "./episodes.fixture.ts";
 import { Player } from "./player.ts";
 import { Players } from "./players.ts";
 
@@ -17,15 +17,12 @@ mkdirSync(sockets);
 let players: Players;
 /** Casts the first episode, then adds `others` after it. */
 async function cast(others: number, episodesAhead = 4) {
-  players = new Players(sockets, {
-    ytdlSubtitles: "en",
+  players = new Players(sockets, playerOptions(server.directory, {
     // Files stand for the screen.
     extraArgs: ["--no-config", "--really-quiet", "--vo=image", `--vo-image-outdir=${join(server.directory, "pictures")}`, "--ao=null"],
-    bufferBytes: 1024 ** 3,
-    bufferDirectory: server.directory,
     episodesAhead,
     comfortable: { from: 30, under: 12 },
-  });
+  }));
   expect(await players.play(requestOf(1))).toEqual({ ok: true });
   for (let n = 2; n <= 1 + others; n++) expect(players.add(requestOf(n))).toBe(true);
 }
@@ -68,11 +65,6 @@ async function fetchedOf(...numbers: number[]) {
 const fetched = async (n: number) => (await fetchedOf(n))[0]!;
 const asked = (n: number) => server.requests.filter((r) => r.path === episodes[n - 1]!.path);
 const press = async (key: string) => askMpv((await look()).onScreen.socket, "keypress", key);
-const playing = (n: number) =>
-  until(`episode ${n} to play`, async () => {
-    const { state, title, position } = await players.status();
-    return state === "playing" && title === `Episode ${n}` && Number(position) > 0.2;
-  }, 20);
 const position = async () => Number((await players.status()).position);
 
 /** The same in MP4, with the sound as sites encode it. */
@@ -167,7 +159,7 @@ for (const [kind, second] of [["Matroska", episodes[1]!], ["MP4", mp4]] as const
     const before = server.requests.length;
     server.rates.set(second.path, 0);
     await press(">");
-    await playing(2);
+    await playing(players, "Episode 2", 20);
     expect(await position()).toBeLessThan(5);
     await players.seek(80);
     await until("the picture to move in its first half", async () => (await position()) > 81);
@@ -183,7 +175,7 @@ test("an episode reached before its player fetched anything plays from its begin
   expect(asked(2)).toEqual([]);
   // Its mpv is still starting.
   await press(">");
-  await playing(2);
+  await playing(players, "Episode 2", 20);
   expect(await position()).toBeLessThan(5);
   expect((await look()).all.length).toBe(2);
 });
@@ -200,7 +192,7 @@ test("a hidden player that dies, or whose episode is refused, leaves the others 
   server.refused.clear();
   for (const n of [2, 3]) {
     await press(">");
-    await playing(n);
+    await playing(players, `Episode ${n}`, 20);
     expect(await position()).toBeLessThan(5);
   }
 });
@@ -212,7 +204,7 @@ test("the player kept for previous does not load", async () => {
   // Left before all of it is fetched, when the next one holds enough to be comfortable at once.
   await until("a quarter of the next", async () => (await fetched(2)) >= 50, 30);
   await press(">");
-  await playing(2);
+  await playing(players, "Episode 2", 20);
   const kept = await fetched(1);
   expect(kept).toBeLessThan(190);
   const loaded = await fetched(3);
@@ -225,7 +217,7 @@ test("an episode further than the number loaded ahead gets its player when it co
   await until("the next to load", async () => (await fetched(2)) > 5, 20);
   expect((await look()).all.length).toBe(2);
   await press(">");
-  await playing(2);
+  await playing(players, "Episode 2", 20);
   await until("the one after to load", async () => (await fetched(3)) > 5, 20);
   await players.stop();
   await until("no mpv", () => !mpvRunning(server.directory).length);
@@ -241,8 +233,7 @@ test("a stop right after an episode was sent leaves no mpv running", async () =>
 
 test("a player told to close never starts an mpv again", async () => {
   const start = () => {
-    const options = { ytdlSubtitles: "en", extraArgs: ["--no-config", "--really-quiet", "--vo=null", "--ao=null"], bufferBytes: 1024 ** 3 };
-    const player = new Player(join(sockets, "alone.sock"), { ...options, bufferDirectory: server.directory, hidden: true });
+    const player = new Player(join(sockets, "alone.sock"), { ...playerOptions(server.directory), hidden: true });
     return { player, started: player.start().then(() => true, () => false) };
   };
   const ready = start();
@@ -263,6 +254,6 @@ test("a new cast ends every hidden player", async () => {
   await cast(3);
   await until("the next to load", async () => (await fetched(2)) > 5, 20);
   expect(await players.play(requestOf(5))).toEqual({ ok: true });
-  await playing(5);
+  await playing(players, "Episode 5", 20);
   expect(mpvRunning(server.directory).length).toBe(1);
 });

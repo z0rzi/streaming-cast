@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { PlayersOptions } from "./players.ts";
 
 type EpisodeOptions = {
   /** 1.6 MB per second instead of 120 KB. */
@@ -162,6 +163,28 @@ export function mpvRunning(directory: string): number[] {
   });
 }
 
+/** mpv with no picture and no sound. */
+export const NO_OUTPUT = ["--no-config", "--really-quiet", "--vo=null", "--ao=null"];
+
+/** The options of a player, or of several: `own` are those a test sets itself. */
+export const playerOptions = (bufferDirectory: string, own: Partial<PlayersOptions> = {}): PlayersOptions => ({
+  ytdlSubtitles: "en",
+  extraArgs: NO_OUTPUT,
+  bufferBytes: 1024 ** 3,
+  bufferDirectory,
+  episodesAhead: 0,
+  comfortable: { from: 300, under: 120 },
+  ...own,
+});
+
+type Status = { state: string; title?: unknown; position?: unknown };
+/** Waits until the video of this title plays, by the status of the players. */
+export const playing = (players: { status: () => Promise<Status> }, title: string, seconds?: number) =>
+  until(`${title} to play`, async () => {
+    const status = await players.status();
+    return status.state === "playing" && status.title === title && Number(status.position) > 0.2;
+  }, seconds);
+
 /** Sends a command to the mpv listening on `socketPath`, as its window or its owner would. */
 export function askMpv(socketPath: string, ...command: unknown[]): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -177,4 +200,15 @@ export function askMpv(socketPath: string, ...command: unknown[]): Promise<unkno
       socket.end();
     });
   });
+}
+
+/** Asks the player on screen, the one that moves: it is not found while paused. */
+export async function askPlaying(sockets: string, ...command: unknown[]) {
+  for (const name of readdirSync(sockets).filter((n) => n.endsWith(".sock"))) {
+    const socket = join(sockets, name);
+    // A hidden one that starts is not paused yet, but has no video. One that closes does not answer.
+    const moving = await Promise.all(["pause", "time-pos"].map((p) => askMpv(socket, "get_property", p).catch(() => null)));
+    if (moving[0] === false && moving[1] !== null) return askMpv(socket, ...command);
+  }
+  throw new Error("No player on screen");
 }

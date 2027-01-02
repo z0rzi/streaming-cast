@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { askMpv, dialogue, EpisodeServer, mpvRunning, settled, until } from "./episodes.fixture.ts";
+import { askPlaying, dialogue, EpisodeServer, mpvRunning, playerOptions, playing, settled, until } from "./episodes.fixture.ts";
 import type { PlayRequest, SubtitleTrack } from "./player.ts";
 import { subtitleLanguage } from "./languages.ts";
 import { Players } from "./players.ts";
@@ -29,35 +29,13 @@ let players: Players;
 type Episode = { url: string; path: string };
 const request = ({ url, path }: Episode, more: Partial<PlayRequest> = {}): PlayRequest => ({ url, title: path, resolvePage: false, ...more });
 async function cast(episodes: Episode[], episodesAhead = 0) {
-  players = new Players(sockets, {
-    ytdlSubtitles: "en",
-    extraArgs: ["--no-config", "--really-quiet", "--vo=null", "--ao=null"],
-    bufferBytes: 1024 ** 3,
-    bufferDirectory: server.directory,
-    episodesAhead,
-    comfortable: { from: 300, under: 120 },
-  });
+  players = new Players(sockets, playerOptions(server.directory, { episodesAhead }));
   expect(await players.play(request(episodes[0]!))).toEqual({ ok: true });
   for (const episode of episodes.slice(1)) expect(players.add(request(episode))).toBe(true);
-  await playing(episodes[0]!);
+  await playing(players, episodes[0]!.path);
 }
-const playing = ({ path }: Episode) =>
-  until(`${path} to play`, async () => {
-    const { state, title, position } = await players.status();
-    return state === "playing" && title === path && Number(position) > 0.2;
-  });
-/** Asks the player on screen, the one that is not paused. */
-async function ask(...command: unknown[]) {
-  for (const name of readdirSync(sockets)) {
-    const socket = join(sockets, name);
-    // A hidden one that starts is not paused yet, but has no video.
-    const moving = await Promise.all(["pause", "time-pos"].map((p) => askMpv(socket, "get_property", p).catch(() => null)));
-    if (moving[0] === false && moving[1] !== null) return askMpv(socket, ...command);
-  }
-  throw new Error("No player on screen");
-}
-const set = (name: string, value: unknown) => ask("set_property", name, value);
-const get = (...names: string[]) => Promise.all(names.map((name) => ask("get_property", name)));
+const set = (name: string, value: unknown) => askPlaying(sockets, "set_property", name, value);
+const get = (...names: string[]) => Promise.all(names.map((name) => askPlaying(sockets, "get_property", name)));
 /** The language of what is heard, and of what is read. */
 async function languages() {
   const [tracks, visible] = (await get("track-list", "sub-visibility")) as [SubtitleTrack[], boolean];
@@ -65,8 +43,8 @@ async function languages() {
   return [of("audio"), visible ? of("sub") : null];
 }
 async function go(key: ">" | "<", to: Episode) {
-  await ask("keypress", key);
-  await playing(to);
+  await askPlaying(sockets, "keypress", key);
+  await playing(players, to.path);
 }
 
 afterEach(async () => {
@@ -78,7 +56,7 @@ afterAll(() => server.close());
 
 test("the volume, the mute state and the speed stay the same, both ways; the timing shift and the quality do not", async () => {
   await cast([first, same]);
-  await ask("keypress", "_");
+  await askPlaying(sockets, "keypress", "_");
   await until("the other quality", async () => (await get("vid"))[0] === 2);
   for (const [name, value] of Object.entries({ volume: 35, mute: true, speed: 1.5, "sub-delay": 2 })) await set(name, value);
   await go(">", same);
@@ -183,7 +161,7 @@ test("fetched subtitles are still there when their episode is returned to, and n
   await cast([first]);
   expect(await players.play(request(first, { onShown: (search) => shown.push(search) }))).toEqual({ ok: true });
   players.add(request(same));
-  await playing(first);
+  await playing(players, first.path);
   await players.addSubtitle(fetched, "from the page", "en");
   await go(">", same);
   await go("<", first);
@@ -221,7 +199,7 @@ test("subtitles found during a swap are not added to the next episode, which has
     });
   expect(await players.play(withFiles(one, "late.srt", "one.srt"))).toEqual({ ok: true });
   players.add(withFiles(two, "two.srt"));
-  await playing(one);
+  await playing(players, one.path);
   const fromPage = { ok: true as const, source: "from the page" };
   expect(await subtitles.next()).toEqual(fromPage);
 
