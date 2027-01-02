@@ -104,6 +104,9 @@ Tick **Record this tab's network calls** in the popup, play the video and cast i
 in `captures/`. It leaves out cookies and passwords, but holds full addresses, which can contain
 access tokens: do not share it as it is.
 
+While the receiver cannot be reached, what is recorded waits in the browser, and is lost if you quit
+it. When too much waits, the rest is left out, and a `full` line in the log marks the place.
+
 ## Development
 
 ```sh
